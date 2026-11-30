@@ -1,0 +1,50 @@
+# OpenClaw (the "Jarvis" agent) on k3s, pinned to huntersmachinegun. Recovered from the cluster on 2026-11-30
+# (there was no file for it), with these changes:
+#   - dnsPolicy ClusterFirstWithHostNet: with hostNetwork the pod still resolves *.svc.cluster.local, so it can reach
+#     The System, Vikunja and paper-desk-mcp inside the cluster (the old dnsConfig used only 8.8.8.8 / 1.1.1.1).
+#   - envFrom Secret openclaw-env (made by openclaw/install.sh): SYSTEM_URL, SYSTEM_TOKEN, VIKUNJA_URL, VIKUNJA_TOKEN,
+#     PAPERDESK_MCP_TOKEN, used by the skills in openclaw/skills and the paper-desk MCP entry in openclaw.json.
+#   - memory request/limit, so a runaway agent cannot starve the node.
+# Config, memory and workspace live in /home/hunter/.openclaw on huntersmachinegun (hostPath).
+# The Service (port 18789, the control UI) is in ~/k8s/cloudflared/00-app-services.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openclaw
+  namespace: default
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # one gateway at a time (WhatsApp/Telegram sessions must not run twice)
+  selector:
+    matchLabels: { app: openclaw }
+  template:
+    metadata:
+      labels: { app: openclaw }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: huntersmachinegun }
+      runtimeClassName: nvidia
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+        - name: openclaw
+          image: ghcr.io/openclaw/openclaw:latest
+          imagePullPolicy: Always
+          command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured"]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: TZ, value: America/New_York }
+            - { name: NVIDIA_VISIBLE_DEVICES, value: all }
+            - { name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility" }
+          envFrom:
+            - secretRef: { name: openclaw-env, optional: true }
+          ports:
+            - { containerPort: 18789 }
+            - { containerPort: 18790 }
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 3Gi }
+          volumeMounts:
+            - { name: config, mountPath: /home/node/.openclaw }
+      volumes:
+        - name: config
+          hostPath: { path: /home/hunter/.openclaw, type: Directory }
