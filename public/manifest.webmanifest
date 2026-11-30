@@ -1,0 +1,9 @@
+{
+  "name": "The System",
+  "short_name": "The System",
+  "start_url": "/#status",
+  "display": "standalone",
+  "background_color": "#eef1f5",
+  "theme_color": "#2446c7",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

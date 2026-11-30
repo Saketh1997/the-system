@@ -1,0 +1,92 @@
+# The System on k3s (ns tools). Applied by k8s/deploy.sh, which also fills __NODEPORT__
+# (30881 while the old cutlog Service still holds 30880, then 30880 after the cutover).
+# Secrets: cutlog-secrets (CLAUDE_CODE_OAUTH_TOKEN, APP_TOKEN seed; shared with Chip) and the-system-secrets (INGEST_TOKEN for Chip).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: the-system-data
+  namespace: tools
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path   # SQLite must sit on a LOCAL disk, never the NFS share
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: the-system
+  namespace: tools
+  labels: { app: the-system }
+spec:
+  replicas: 1                 # SQLite: exactly one writer
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: the-system }
+  template:
+    metadata:
+      labels: { app: the-system }
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: huntersmachinegun
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: the-system
+          # Stock Node image + the app folder from the node (~/projects/the-system, deps installed there by deploy.sh).
+          image: node:22-bookworm-slim
+          imagePullPolicy: IfNotPresent
+          workingDir: /app
+          command: ["node", "--disable-warning=ExperimentalWarning", "src/server.js"]
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - secretRef: { name: cutlog-secrets }
+            - secretRef: { name: the-system-secrets }
+          env:
+            - { name: DATA_DIR, value: /data }
+            - { name: PLAN_FILE, value: /config/plan.md }
+            - { name: SKILLS_FILE, value: /config/skills.json }
+            - { name: TZ, value: America/New_York }
+            - { name: HOME, value: /home/node }
+            - { name: NODE_ENV, value: production }
+            - { name: PORT, value: "8080" }
+            # Priority quests for the apps/widget (read-only). Same token Chip uses.
+            - { name: VIKUNJA_URL, value: "http://vikunja.tools.svc.cluster.local:3456" }
+            - name: VIKUNJA_TOKEN
+              valueFrom: { secretKeyRef: { name: quest-agent, key: VIKUNJA_TOKEN, optional: true } }
+          volumeMounts:
+            - { name: app, mountPath: /app, readOnly: true }
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /config, readOnly: true }   # no subPath, so plan edits roll in live
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }   # the Claude Code engine runs as a child process per coach message
+      volumes:
+        - name: app
+          hostPath: { path: /home/hunter/projects/the-system, type: Directory }
+        - name: data
+          persistentVolumeClaim: { claimName: the-system-data }
+        - name: config
+          configMap: { name: the-system-config }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: the-system
+  namespace: tools
+spec:
+  type: NodePort
+  selector: { app: the-system }
+  ports:
+    - { name: http, port: 80, targetPort: http, nodePort: __NODEPORT__ }

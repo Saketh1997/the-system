@@ -1,0 +1,12 @@
+node_modules
+data
+.env
+# secrets and machine-local files
+*.jks
+*.keystore
+local.properties
+# build output
+build/
+.gradle/
+.kotlin/
+*.apk

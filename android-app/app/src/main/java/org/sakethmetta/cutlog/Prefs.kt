@@ -1,0 +1,84 @@
+package org.sakethmetta.cutlog
+
+import android.content.Context
+
+/**
+ * Settings. The server address lives where the WebView app kept it (prefs "cutlog" / "server") and the token where the
+ * web UI kept it (prefs "web" / "token"), so upgrading from the WebView app keeps both.
+ */
+class Prefs(ctx: Context) {
+    private val app = ctx.getSharedPreferences("cutlog", Context.MODE_PRIVATE)
+    private val web = ctx.getSharedPreferences("web", Context.MODE_PRIVATE)
+
+    init {
+        // 3.0: the old default was a Tailscale address (http://100.x:30880), which fails off Tailscale or under WARP.
+        // Move it once to the public address; Settings can still set it back.
+        if (!app.getBoolean("migrated_v3", false)) {
+            val cur = app.getString("server", null)
+            if (cur != null && Regex("^http://100\\.").containsMatchIn(cur) && BuildConfig.SERVER_URL.isNotBlank()) {
+                app.edit().putString("server", BuildConfig.SERVER_URL).apply()
+            }
+            app.edit().putBoolean("migrated_v3", true).apply()
+        }
+    }
+
+    var server: String
+        get() = (app.getString("server", null) ?: BuildConfig.SERVER_URL).trim().trimEnd('/')
+        set(v) = app.edit().putString("server", v.trim().trimEnd('/')).apply()
+
+    var token: String
+        get() = web.getString("token", "") ?: ""
+        set(v) = web.edit().putString("token", v.trim()).apply()
+
+    var lang: String
+        get() = web.getString("lang", "en-US") ?: "en-US"
+        set(v) = web.edit().putString("lang", v).apply()
+
+    var autoSend: Boolean
+        get() = app.getBoolean("auto_send", false)
+        set(v) = app.edit().putBoolean("auto_send", v).apply()
+
+    /** Show the home-screen wallpaper through the app (the translucent "System window" look). */
+    var seeThrough: Boolean
+        get() = app.getBoolean("see_through", true)
+        set(v) = app.edit().putBoolean("see_through", v).apply()
+
+    /** Open straight into the always-on display (for a spare phone used as a status screen). */
+    var displayOnStart: Boolean
+        get() = app.getBoolean("display_on_start", false)
+        set(v) = app.edit().putBoolean("display_on_start", v).apply()
+
+    var health: Boolean
+        get() = app.getBoolean("health", false)
+        set(v) = app.edit().putBoolean("health", v).apply()
+
+    /** Last level/attribute total the user has been told about, so a level-up is announced once. */
+    var seenLevel: Int
+        get() = app.getInt("seen_level", -1)
+        set(v) = app.edit().putInt("seen_level", v).apply()
+
+    var lastHealthSync: Long
+        get() = app.getLong("last_health_sync", 0)
+        set(v) = app.edit().putLong("last_health_sync", v).apply()
+
+    /** Conversation mode speaks with the natural voice (Supertonic 3, downloaded in Settings) instead of the phone's. */
+    var naturalVoice: Boolean
+        get() = app.getBoolean("natural_voice", true)
+        set(v) = app.edit().putBoolean("natural_voice", v).apply()
+
+    /** Supertonic speaker id, 0-9 (VoiceModel.VOICES; 0-4 female, 5-9 male). */
+    var voiceId: Int
+        get() = app.getInt("voice_id", 0)
+        set(v) = app.edit().putInt("voice_id", v).apply()
+
+    var voiceSpeed: Float
+        get() = app.getFloat("voice_speed", 1.1f)
+        set(v) = app.edit().putFloat("voice_speed", v).apply()
+
+    /** Calm mode: no animation (popups appear and go without zoom or fade, no scanline, toasts don't slide). */
+    var calm: Boolean
+        get() = app.getBoolean("calm", false)
+        set(v) = app.edit().putBoolean("calm", v).apply()
+
+    val configured get() = server.isNotBlank() && token.isNotBlank()
+}

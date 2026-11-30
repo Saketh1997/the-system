@@ -1,0 +1,26 @@
+{
+  "_note": "Plan constants for the apps (native Android reads these from /api/config; keep in step with config/plan.md and PLAN in public/app.js).",
+  "plan": { "lo": 2200, "hi": 2400, "protein": 150, "fastKcal": 1565, "fastProt": 100, "gymGoal": 5, "fastWeekday": 2, "freeWeekday": 1, "waistWeekday": 5 },
+  "quick": [
+    { "name": "Morning coffee (2 scoops whey)", "kcal": 355, "protein": 54 },
+    { "name": "4 egg bhurji + half rice", "kcal": 670, "protein": 40 },
+    { "name": "2 chicken thighs + veg", "kcal": 690, "protein": 45 },
+    { "name": "Spinach dal + half rice", "kcal": 720, "protein": 34 },
+    { "name": "Evening shake (1 scoop)", "kcal": 355, "protein": 31 },
+    { "name": "2 mandarins", "kcal": 94, "protein": 2 },
+    { "name": "30 grapes", "kcal": 100, "protein": 1 },
+    { "name": "Regular Coke", "kcal": 140, "protein": 0 },
+    { "name": "Coke Zero", "kcal": 0, "protein": 0 }
+  ],
+  "fast": [
+    { "name": "Fast day: dal + full rice", "kcal": 990, "protein": 40 },
+    { "name": "Fast day shake (2 scoops)", "kcal": 575, "protein": 60 }
+  ],
+  "free": [{ "name": "Free meal: biryani + raita", "kcal": 1500, "protein": 50 }],
+  "splits": {
+    "1": { "name": "Chest, bi, tri", "ex": ["Bench press", "Incline DB press", "Cable fly", "Barbell curl", "Hammer curl", "Preacher curl", "Tricep pushdown", "Overhead tricep extension", "Dips"] },
+    "2": { "name": "Back, shoulders, abs", "ex": ["Lat pulldown", "Barbell row", "Seated cable row", "Pull up", "Overhead press", "Lateral raise", "Rear delt fly", "Hanging leg raise"] },
+    "3": { "name": "Legs", "ex": ["Squat", "Romanian deadlift", "Leg press", "Leg curl", "Leg extension", "Calf raise"] }
+  },
+  "prompts": ["Review my day", "What should I eat for dinner?", "Plan today's workout", "How is my week going?"]
+}

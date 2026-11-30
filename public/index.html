@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>The System</title>
+<meta name="theme-color" content="#eef1f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e131a" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <button class="icon-btn" id="prevDay" aria-label="Previous day">&#8249;</button>
+    <div class="date-block">
+      <div class="date" id="dateLabel">Today</div>
+      <div class="daytag" id="dayTag"></div>
+    </div>
+    <button class="icon-btn" id="nextDay" aria-label="Next day">&#8250;</button>
+    <button class="chip ghost" id="goToday" hidden>Today</button>
+    <button class="icon-btn" id="openSettings" aria-label="Settings">&#9881;</button>
+  </div>
+</header>
+
+<div class="banner" id="banner" hidden></div>
+
+<main>
+  <!-- STATUS -->
+  <section class="view" id="view-status" hidden>
+    <div class="panel" id="statusPanel"></div>
+
+    <h2>Attributes <span class="count">base from tests + gains paid at level ups</span></h2>
+    <p class="hint" id="banked"></p>
+    <div class="attrs" id="attrList"></div>
+
+    <h2>Skills</h2>
+    <div class="skills" id="skillList"></div>
+
+    <h2>Log activity <span class="count">15 min = 10 XP</span></h2>
+    <form class="row-form act-form" id="actForm" autocomplete="off">
+      <select id="actSkill" required></select>
+      <input id="actMin" type="number" inputmode="numeric" placeholder="min" min="1" max="120" required>
+      <input id="actNote" placeholder="What (e.g. Read DDIA ch 5)">
+      <button class="btn" type="submit">Log</button>
+    </form>
+
+    <h2>Record a test</h2>
+    <p class="hint">Lifts and runs are read from your log. Enter the rest here after you test.</p>
+    <form class="row-form test-form" id="testForm" autocomplete="off">
+      <select id="testKey" required></select>
+      <input id="testVal" type="number" step="any" inputmode="decimal" placeholder="result" required>
+      <button class="btn" type="submit">Save</button>
+    </form>
+
+    <h2>Log <span class="count">latest XP and points</span></h2>
+    <ul class="list feed" id="feed"></ul>
+  </section>
+
+  <!-- TODAY -->
+  <section class="view" id="view-today">
+    <div class="meters">
+      <div class="meter">
+        <div class="meter-head"><span class="label">Calories</span><span class="big" id="kcalNum">0</span><span class="unit" id="kcalTarget">/ 2,200 to 2,400</span></div>
+        <div class="bar"><div class="band" id="kcalBand"></div><div class="fill" id="kcalFill"></div></div>
+        <div class="meter-note" id="kcalNote"></div>
+      </div>
+      <div class="meter">
+        <div class="meter-head"><span class="label">Protein</span><span class="big" id="protNum">0</span><span class="unit" id="protTarget">/ 150 g</span></div>
+        <div class="bar"><div class="fill prot" id="protFill"></div></div>
+        <div class="meter-note" id="protNote"></div>
+      </div>
+    </div>
+
+    <h2>Quick add</h2>
+    <div class="chips" id="quickFoods"></div>
+
+    <form class="row-form" id="foodForm" autocomplete="off">
+      <input id="foodName" placeholder="Food" required>
+      <input id="foodKcal" type="number" inputmode="numeric" placeholder="kcal" required>
+      <input id="foodProt" type="number" inputmode="decimal" placeholder="g prot">
+      <button class="btn" type="submit">Add</button>
+    </form>
+
+    <ul class="list" id="foodList"></ul>
+
+    <h2>Body</h2>
+    <p class="hint">Weigh in the morning, after the bathroom, before coffee. Waist at the navel, Fridays.</p>
+    <form class="body-grid" id="bodyForm" autocomplete="off">
+      <label><span class="lh">Weight <i>lb</i></span><input id="bWeight" type="number" step="0.1" inputmode="decimal"></label>
+      <label><span class="lh">Waist <i>in</i></span><input id="bWaist" type="number" step="0.25" inputmode="decimal"></label>
+      <label><span class="lh">Steps</span><input id="bSteps" type="number" inputmode="numeric"></label>
+      <label><span class="lh">Cardio <i>min</i></span><input id="bCardio" type="number" inputmode="numeric"></label>
+      <label><span class="lh">Sleep <i>h</i></span><input id="bSleep" type="number" step="0.25" inputmode="decimal"></label>
+      <label><span class="lh">Run <i>mi</i></span><input id="bRunMi" type="number" step="0.01" inputmode="decimal"></label>
+      <label><span class="lh">Run <i>min</i></span><input id="bRunMin" type="number" step="0.1" inputmode="decimal"></label>
+      <button class="btn" type="submit">Save</button>
+    </form>
+  </section>
+
+  <!-- LIFT -->
+  <section class="view" id="view-lift" hidden>
+    <h2>Split day</h2>
+    <div class="seg" id="splitSeg" role="tablist"></div>
+    <p class="hint" id="splitHint"></p>
+
+    <h2>Exercise</h2>
+    <div class="chips" id="exChips"></div>
+    <form class="set-form" id="setForm" autocomplete="off">
+      <input id="exName" list="exList" placeholder="Exercise" required>
+      <datalist id="exList"></datalist>
+      <div class="set-nums">
+        <label><span class="lh">Reps</span><input id="setReps" type="number" inputmode="numeric" required></label>
+        <label><span class="lh">lb</span><input id="setWeight" type="number" step="2.5" inputmode="decimal"></label>
+        <label><span class="lh">Sets</span><input id="setCount" type="number" inputmode="numeric" value="1" min="1" max="10"></label>
+        <button class="btn" type="submit">Log</button>
+      </div>
+      <div class="last" id="lastTime"></div>
+    </form>
+
+    <h2>Today's sets <span class="count" id="setCountLabel"></span></h2>
+    <div id="setGroups"></div>
+  </section>
+
+  <!-- COACH -->
+  <section class="view" id="view-coach" hidden>
+    <div class="thread" id="thread"></div>
+    <div class="chips prompts" id="promptChips"></div>
+  </section>
+
+  <!-- TRENDS -->
+  <section class="view" id="view-trends" hidden>
+    <div class="tiles" id="tiles"></div>
+    <h2>Weight <span class="count">7 day average line, daily dots</span></h2>
+    <div class="chart" id="weightChart"></div>
+    <h2>Waist <span class="count">navel, in</span></h2>
+    <div class="chart" id="waistChart"></div>
+    <h2>Calories <span class="count">last 14 days, band = target</span></h2>
+    <div class="chart" id="kcalChart"></div>
+  </section>
+</main>
+
+<div class="composer" id="composer" hidden>
+  <div class="composer-in">
+    <button class="mic" id="micBtn" type="button" aria-label="Talk">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+    </button>
+    <textarea id="msg" rows="1" placeholder="Talk or type: what you ate, lifted, or ask"></textarea>
+    <button class="send" id="sendBtn" type="button" aria-label="Send">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z"/></svg>
+    </button>
+  </div>
+</div>
+
+<nav class="tabs" id="tabs">
+  <a href="#status" data-tab="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z" /></svg>Status</a>
+  <a href="#today" data-tab="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11h16M4 6h16M4 16h10" /></svg>Today</a>
+  <a href="#lift" data-tab="lift"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20M5 8v8M8 6v12M16 6v12M19 8v8" /></svg>Lift</a>
+  <a href="#coach" data-tab="coach"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" /></svg>Coach</a>
+  <a href="#trends" data-tab="trends"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19 9 12l4 4 8-10" /></svg>Trends</a>
+</nav>
+
+<dialog id="settings">
+  <form method="dialog" class="sheet" id="settingsForm">
+    <h2>Settings</h2>
+    <label class="stack">Server token<input id="tokenInput" type="password" autocomplete="off" placeholder="APP_TOKEN from the server"></label>
+    <label class="stack">Voice language
+      <select id="langSelect">
+        <option value="en-US">English (US)</option>
+        <option value="en-IN">English (India)</option>
+        <option value="en-GB">English (UK)</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="autoSend"> Send right after I stop talking</label>
+    <button class="btn ghost" type="button" id="exportBtn">Download backup (JSON)</button>
+    <button class="btn ghost" type="button" id="serverBtn" hidden>Change server address</button>
+    <div class="sheet-actions">
+      <button class="btn" value="save" id="saveSettings">Save</button>
+      <button class="btn ghost" value="cancel">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
