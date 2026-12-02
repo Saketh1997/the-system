@@ -80,5 +80,24 @@ class Prefs(ctx: Context) {
         get() = app.getBoolean("calm", false)
         set(v) = app.edit().putBoolean("calm", v).apply()
 
+    /** Listen for "Optimus" in the background (OptimusService), also with the screen off. */
+    var wakeWord: Boolean
+        get() = app.getBoolean("wake_word", false)
+        set(v) = app.edit().putBoolean("wake_word", v).apply()
+
+    var wakeLevel: WakeWord.Level
+        get() = runCatching { WakeWord.Level.valueOf(app.getString("wake_level", null) ?: "Normal") }.getOrDefault(WakeWord.Level.Normal)
+        set(v) = app.edit().putString("wake_level", v.name).apply()
+
+    /** Use a connected Bluetooth headset's mic during a conversation (call mode while it lasts). */
+    var headsetMic: Boolean
+        get() = app.getBoolean("headset_mic", true)
+        set(v) = app.edit().putBoolean("headset_mic", v).apply()
+
+    /** Also listen for the wake word through the headset (keeps the headset in call mode all the time). */
+    var headsetWake: Boolean
+        get() = app.getBoolean("headset_wake", false)
+        set(v) = app.edit().putBoolean("headset_wake", v).apply()
+
     val configured get() = server.isNotBlank() && token.isNotBlank()
 }

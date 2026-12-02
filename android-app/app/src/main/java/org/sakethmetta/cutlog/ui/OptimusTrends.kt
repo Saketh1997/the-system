@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,14 +20,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,62 +52,73 @@ import org.sakethmetta.cutlog.strings
 import java.time.LocalDate
 
 // ================================================================================================================ OPTIMUS
+/**
+ * Optimus is voice only: the conversation so far, one big talk button, and the wake word switch.
+ * The conversation itself runs in OptimusService, so it carries on with the screen off or in another app.
+ */
 @Composable
 fun OptimusScreen(
-    vm: AppVM, pad: PaddingValues, draft: String, onDraft: (String) -> Unit, listening: Boolean, onMic: () -> Unit,
-    talk: String = "off", onTalk: () -> Unit = {}, onInterrupt: () -> Unit = {},
+    vm: AppVM, pad: PaddingValues, state: String, heard: String, wakeOn: Boolean,
+    onTalk: () -> Unit, onInterrupt: () -> Unit, onWake: (Boolean) -> Unit,
 ) {
     val list = rememberLazyListState()
     // Messages with a date line wherever the day changes, so last night's chat doesn't read as today's.
     val rows = remember(vm.messages) { withDayLines(vm.messages) }
-    LaunchedEffect(rows.size, vm.optimusBusy) { if (rows.isNotEmpty()) list.animateScrollToItem(rows.size) }
-    Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()).imePadding()) {
+    LaunchedEffect(rows.size, state) { if (rows.isNotEmpty()) list.animateScrollToItem(rows.size) }
+    Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())) {
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (vm.messages.isEmpty()) item { Hint("Tell Optimus what you ate or lifted, or ask about your plan. It logs for you.") }
+            if (vm.messages.isEmpty()) item { Hint("Say \"Optimus\" or tap the button, then tell it what you ate or lifted, or ask about your plan. It logs for you.") }
             items(rows, key = { r -> r.first ?: r.second!!.let { "${it.optLong("id")}-${it.optString("created")}-${it.optString("content").hashCode()}" } }) { r ->
                 if (r.first != null) DayLine(r.first!!.removePrefix("day:")) else Bubble(r.second!!)
             }
-            item {
-                if (vm.optimusBusy) Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = Sys.cyan, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp)); Text("Processing…", style = label, color = Sys.cyan)
-                }
-            }
+            item { Spacer(Modifier.height(4.dp)) }
         }
-        if (talk != "off") TalkBar(talk, draft, onInterrupt, onTalk)
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            vm.ui.optJSONArray("prompts").strings().forEach { p -> SysChip(p) { vm.askOptimus(p) } }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = pad.calculateBottomPadding() + 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = pad.calculateBottomPadding() + 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Conversation mode: hands-free back and forth, replies read aloud.
-            Box(
-                Modifier.size(48.dp)
-                    .background(if (talk != "off") Sys.good.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(3.dp))
-                    .border(1.dp, if (talk != "off") Sys.good else Sys.edgeDim, RoundedCornerShape(3.dp)).clickable(onClick = onTalk),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Filled.RecordVoiceOver, if (talk != "off") "End conversation" else "Start conversation", tint = if (talk != "off") Sys.good else Sys.cyan) }
-            Spacer(Modifier.width(8.dp))
-            // Tap to talk, tap again to stop. Pauses don't end it; the text fills in live.
-            Box(
-                Modifier.size(48.dp)
-                    .background(if (listening) Sys.bad.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(3.dp))
-                    .border(1.dp, if (listening) Sys.bad else Sys.edgeDim, RoundedCornerShape(3.dp)).clickable(onClick = onMic),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (listening) Icon(Icons.Filled.Stop, "Stop listening", tint = Sys.bad) else Icon(Icons.Filled.Mic, "Talk", tint = Sys.cyan)
+            TalkOrb(state, heard, onTalk, onInterrupt)
+            Spacer(Modifier.height(8.dp))
+            SysToggle("Wake word \"Optimus\"", "Listens for its name, also with the screen off", wakeOn, onWake)
+        }
+    }
+}
+
+/** The talk button. Idle: start. Listening: shows what it hears. Speaking: tap to cut in. END stops. */
+@Composable
+private fun TalkOrb(state: String, heard: String, onTalk: () -> Unit, onInterrupt: () -> Unit) {
+    val talking = state == "listening" || state == "thinking" || state == "speaking"
+    val (title, color) = when (state) {
+        "listening" -> "● LISTENING · pause when you're done" to Sys.bad
+        "thinking" -> "◆ THINKING…" to Sys.cyan
+        "speaking" -> "▶ SPEAKING · tap to cut in" to Sys.good
+        "wake" -> "SAY \"OPTIMUS\" OR TAP TO TALK" to Sys.cyan
+        else -> "TAP TO TALK" to Sys.cyan
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .background(color.copy(alpha = if (talking) 0.14f else 0.08f), RoundedCornerShape(4.dp))
+            .border(1.dp, color, RoundedCornerShape(4.dp))
+            .clickable { if (state == "speaking") onInterrupt() else if (!talking) onTalk() }
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(44.dp).background(color.copy(alpha = 0.18f), RoundedCornerShape(22.dp)).border(1.dp, color, RoundedCornerShape(22.dp)),
+            contentAlignment = Alignment.Center) {
+            when (state) {
+                "thinking" -> CircularProgressIndicator(Modifier.size(20.dp), color = Sys.cyan, strokeWidth = 2.dp)
+                "speaking" -> Icon(Icons.Filled.RecordVoiceOver, "Speaking", tint = color)
+                else -> Icon(Icons.Filled.Mic, "Talk to Optimus", tint = color)
             }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = label, color = color)
+            if (state == "listening" && heard.isNotBlank()) Text(heard, color = Sys.text, fontSize = 13.sp, maxLines = 3)
+        }
+        if (talking) {
             Spacer(Modifier.width(8.dp))
-            SysField(draft, onDraft, if (listening) "Listening… tap ■ when done" else if (vm.date == vm.today) "Talk or type" else "Logging to ${vm.date}", Modifier.weight(1f), singleLine = false)
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier.size(48.dp).background(Color(0x3300B4FF), RoundedCornerShape(3.dp)).border(1.dp, Sys.electric, RoundedCornerShape(3.dp))
-                    .clickable(enabled = draft.isNotBlank() && !vm.optimusBusy) { vm.askOptimus(draft.trim()); onDraft("") },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = if (draft.isNotBlank()) Sys.cyan else Sys.faint) }
+            Text("END", style = label, color = Sys.text, modifier = Modifier.border(1.dp, Sys.edgeDim, RoundedCornerShape(3.dp)).clickable(onClick = onTalk).padding(horizontal = 10.dp, vertical = 6.dp))
         }
     }
 }
@@ -148,30 +154,6 @@ private fun DayLine(iso: String) {
         Box(Modifier.weight(1f).height(1.dp).background(Sys.edgeDim))
         Text(text, style = label, color = Sys.dim, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 10.dp))
         Box(Modifier.weight(1f).height(1.dp).background(Sys.edgeDim))
-    }
-}
-
-/** Conversation status strip. Tap it while Optimus speaks to cut in; END stops the conversation. */
-@Composable
-private fun TalkBar(talk: String, heard: String, onInterrupt: () -> Unit, onEnd: () -> Unit) {
-    val (title, color) = when (talk) {
-        "listening" -> "● LISTENING · pause or say \"send\" to finish" to Sys.bad
-        "thinking" -> "◆ THINKING…" to Sys.cyan
-        "speaking" -> "▶ SPEAKING · tap to cut in" to Sys.good
-        else -> "" to Sys.dim
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-            .background(color.copy(alpha = 0.10f), RoundedCornerShape(3.dp)).border(1.dp, color, RoundedCornerShape(3.dp))
-            .clickable(onClick = onInterrupt).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = label, color = color)
-            if (talk == "listening" && heard.isNotBlank()) Text(heard, color = Sys.text, fontSize = 13.sp, maxLines = 3)
-        }
-        Spacer(Modifier.width(8.dp))
-        Text("END", style = label, color = Sys.text, modifier = Modifier.border(1.dp, Sys.edgeDim, RoundedCornerShape(3.dp)).clickable(onClick = onEnd).padding(horizontal = 10.dp, vertical = 6.dp))
     }
 }
 

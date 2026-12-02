@@ -197,7 +197,7 @@ class NaturalSpeaker(private val ctx: Context, private val voice: () -> Int, pri
     private fun startPlayer(me: Int, rate: Int, queue: LinkedBlockingQueue<FloatArray>, end: FloatArray) {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioAttributes(AudioRoute.attributes()) // the headset call link during a Bluetooth conversation
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
             .setBufferSizeInBytes(maxOf(min, rate * 4 / 2)) // about half a second
             .setTransferMode(AudioTrack.MODE_STREAM)

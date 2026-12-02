@@ -40,7 +40,6 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     /** Lift tab rest timer: when the rest ends (epoch ms, 0 = off) and how long it is. Kept here so it survives tab switches. */
     var restEndAt by mutableStateOf(0L)
     var restTotalMs by mutableStateOf(90_000L)
-    var optimusBusy by mutableStateOf(false); private set
     var ding by mutableStateOf<Ding?>(null)
     var toast by mutableStateOf<String?>(null)
     var banner by mutableStateOf<String?>(null); private set
@@ -181,32 +180,12 @@ class AppVM(app: Application) : AndroidViewModel(app) {
 
     fun startRest(ms: Long = restTotalMs) { restTotalMs = ms; restEndAt = System.currentTimeMillis() + ms }
 
-    /** voice = conversation mode: the server answers in short spoken sentences, and onReply gets the text to read
-     *  aloud (null when Optimus could not answer). */
-    fun askOptimus(text: String, voice: Boolean = false, onReply: ((String?) -> Unit)? = null) = viewModelScope.launch {
-        if (text.isBlank() || optimusBusy) { onReply?.invoke(null); return@launch }
-        var spoken: String? = null
-        optimusBusy = true
-        messages = messages + JSONObject().put("role", "user").put("content", text).put("id", -1)
-        try {
-            val body = JSONObject().put("text", text).put("date", date)
-            if (voice) body.put("voice", true)
-            val r = repo.api.call("POST", "/api/optimus", body) as? JSONObject
-            spoken = r?.optString("reply")?.takeIf { it.isNotBlank() }
-            showDing(r?.optJSONObject("ding"))
-            net { messages = (repo.fetch("/api/messages") as? JSONArray).objects() }
-            loadDayNow(date)
-            loadStatus()
-        } catch (e: IOException) {
-            messages = messages + JSONObject().put("role", "assistant").put("content", "Offline. Optimus needs the server; try again when you're online.").put("id", -2)
-            spoken = "I'm offline. Optimus needs the server."
-        } catch (e: ApiException) {
-            messages = messages + JSONObject().put("role", "assistant").put("content", "Error: ${e.message}").put("id", -2)
-            spoken = "Something went wrong. ${e.message}"
-        } finally {
-            optimusBusy = false
-            onReply?.invoke(spoken)
-        }
+    /** After a spoken Optimus turn (OptimusService did the call): show its XP popup, reload what it may have logged. */
+    fun afterOptimus(ding: JSONObject?) = viewModelScope.launch {
+        showDing(ding)
+        net { messages = (repo.fetch("/api/messages") as? JSONArray).objects() }
+        loadDayNow(date)
+        loadStatus()
     }
 
     fun syncHealth() = viewModelScope.launch {

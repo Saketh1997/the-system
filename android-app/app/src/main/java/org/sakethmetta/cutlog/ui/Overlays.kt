@@ -153,6 +153,29 @@ private fun NaturalVoiceSettings(vm: AppVM, onTest: () -> Unit) {
     }
 }
 
+/** Wake word sensitivity and the Bluetooth headset mic. Saved at once; a running wake word restarts with them. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OptimusVoiceSettings(vm: AppVM) {
+    val ctx = LocalContext.current
+    val p = vm.prefs
+    var level by remember { mutableStateOf(p.wakeLevel) }
+    var mic by remember { mutableStateOf(p.headsetMic) }
+    var wakeHs by remember { mutableStateOf(p.headsetWake) }
+    val restart = { if (org.sakethmetta.cutlog.OptimusLive.state == "wake") org.sakethmetta.cutlog.OptimusService.send(ctx, org.sakethmetta.cutlog.OptimusService.ACTION_WAKE_RESTART) }
+    Spacer(Modifier.height(4.dp))
+    Text("OPTIMUS WAKE WORD", style = label, color = Sys.dim)
+    Spacer(Modifier.height(6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        org.sakethmetta.cutlog.WakeWord.Level.entries.forEach { l -> SysChip(l.label, selected = level == l) { level = l; p.wakeLevel = l; restart() } }
+    }
+    Text("Strict wakes less often by mistake; Sensitive hears you from further away. Turn the wake word on in the Optimus tab.",
+        color = Sys.dim, fontSize = 11.sp)
+    Spacer(Modifier.height(6.dp))
+    SysToggle("Bluetooth headset mic", "In a conversation, hear you through a connected headset. The headset switches to call mode until it ends (mono sound, music pauses).", mic) { mic = it; p.headsetMic = it }
+    if (mic) SysToggle("Wake word through the headset", "Hears \"Optimus\" from the headset too, but keeps it in call mode all the time: music stays at call quality and the headset battery drains faster.", wakeHs) { wakeHs = it; p.headsetWake = it; restart() }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions, onClose: () -> Unit) {
@@ -160,7 +183,6 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
     var server by remember { mutableStateOf(p.server) }
     var token by remember { mutableStateOf(p.token) }
     var lang by remember { mutableStateOf(p.lang) }
-    var auto by remember { mutableStateOf(p.autoSend) }
     var see by remember { mutableStateOf(p.seeThrough) }
     var calm by remember { mutableStateOf(p.calm) }
     var disp by remember { mutableStateOf(p.displayOnStart) }
@@ -183,7 +205,7 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
                     Spacer(Modifier.height(12.dp))
                     NaturalVoiceSettings(vm, actions.onVoiceTest)
                     Spacer(Modifier.height(8.dp))
-                    SysToggle("Send right after I stop talking", null, auto) { auto = it }
+                    OptimusVoiceSettings(vm)
                     SysToggle("See-through", "Show your wallpaper behind the System windows", see) { see = it; actions.onSeeThrough(it) }
                     SysToggle("Calm mode", "No animation: popups and messages appear and go without moving", calm) { calm = it; actions.onCalm(it) }
                     SysToggle("Open in display mode", "For a spare phone used as an always-on status screen", disp) { disp = it }
@@ -203,7 +225,7 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SysButton("Cancel", Modifier.weight(1f), primary = false) { onClose() }
                         SysButton("Save", Modifier.weight(1f)) {
-                            p.server = server; p.token = token; p.lang = lang; p.autoSend = auto; p.displayOnStart = disp
+                            p.server = server; p.token = token; p.lang = lang; p.displayOnStart = disp
                             onClose(); vm.refresh()
                         }
                     }

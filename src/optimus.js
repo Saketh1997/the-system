@@ -10,6 +10,7 @@ import * as xp from "./xp.js";
 import { toolbox, OLLAMA_URL } from "./toolbox.js";
 import { CLAUDE_TOOLS } from "./tools.js";
 import { runQwen } from "./qwen.js";
+import { forVoice, stripLabel } from "./spoken.js";
 
 const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
@@ -43,10 +44,10 @@ WHAT TO DO
 2. If he asks to fix or remove an entry, use delete_entry with the id from the log, then log the corrected item.
 3. Then answer. Use his real numbers from the log below.
 4. Anything else (reminders, to-dos, his study tablet, memory, the web): use the matching tool. If none of your tools fits, call find_tool with a short description of the task. If no tool can do it, or it needs real expertise or building something new, use ask_claude.
-5. Never claim you did something unless a tool call succeeded.
+5. Never claim you did something unless a tool call succeeded. If a tool result says ERROR, the tool failed: tell him it failed and why in a few words. Never report a failure as "nothing found" or "no tasks".
 
 HOW TO ANSWER
-- First line: the profession the answer comes from, in bold (for example **Clinical sports dietitian** or **Strength coach**).
+- No title, label or persona line. Start with the answer itself.
 - Lead with the answer and its number. Example: "You are at 1,640 kcal and 112 g protein. 560 to 760 kcal left."
 - About 80% ASD-STE100 style: short sentences, active voice, simple words.
 - No em dashes. No hyphens as punctuation. No preamble, no recap, no closing pleasantries.
@@ -103,7 +104,7 @@ ${text}`;
 // Conversation mode in the phone app reads the reply aloud, so these replace the written style for that turn.
 const VOICE_RULES = `SPOKEN CONVERSATION (this turn overrides HOW TO ANSWER)
 - Your reply is read aloud by text to speech and he answers by voice.
-- No bold profession line, no markdown, no lists, no tables, no emoji, no URLs.
+- No label line, no markdown, no lists, no tables, no emoji, no URLs.
 - One to three short sentences, under 60 words. Say numbers the way you would speak them ("about 560 calories left").
 - Still log everything with the tools first. If you logged something, say what in a few words.
 - If you need one detail to log correctly, ask one short question instead of guessing.
@@ -132,7 +133,7 @@ function claudeServers(ctx) {
   const pd = toolbox.list().filter((e) => e.group === "paperdesk");
   if (PAPERDESK_URL && PAPERDESK_TOKEN && pd.length) {
     servers.paperdesk = { type: "http", url: PAPERDESK_URL, headers: { Authorization: `Bearer ${PAPERDESK_TOKEN}` } };
-    // Only the tools the toolbox registered (no job applications); Paper Desk's "status" is study_status here.
+    // Only the tools the toolbox registered (all but PDF upload); Paper Desk's "status" is study_status here.
     allowed.push(...pd.map((e) => `mcp__paperdesk__${e.name === "study_status" ? "status" : e.name}`));
   }
   return { servers, allowed };
@@ -187,7 +188,7 @@ async function runOnce(userText, date, voice = false) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: systemPrompt(), prompt, query: userText, box: toolbox, ctx, signal: ac.signal });
+      reply = await runQwen({ system: systemPrompt(), prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice });
       via = "Qwen 4B (local)";
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
@@ -208,6 +209,7 @@ async function runOnce(userText, date, voice = false) {
   }
 
   store.addMessage("user", userText);
+  if (reply) reply = voice ? forVoice(reply) : stripLabel(reply);
   if (reply) {
     logs.push(via);
     store.addMessage("assistant", reply, logs);

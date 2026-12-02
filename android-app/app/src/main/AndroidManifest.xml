@@ -3,6 +3,13 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Optimus: wake word and conversations in a microphone foreground service, also with the screen off -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Bluetooth headset mic (call link) for conversations -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- one short buzz when the Lift rest timer ends -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -57,6 +64,11 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity-alias>
+
+        <service
+            android:name=".OptimusService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <receiver android:name=".SystemWidgetReceiver" android:exported="true" android:label="The System">
             <intent-filter>

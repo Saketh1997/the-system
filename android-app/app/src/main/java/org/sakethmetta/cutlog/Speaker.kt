@@ -42,6 +42,7 @@ class Speaker(ctx: Context, private val lang: () -> String) : Talker {
     override fun speak(text: String, done: () -> Unit) {
         if (!ready) { pending = text to done; return }
         tts.language = Locale.forLanguageTag(lang())
+        tts.setAudioAttributes(AudioRoute.attributes()) // reaches a Bluetooth headset in call mode too
         val parts = sentences(forSpeech(text))
         if (parts.isEmpty()) { done(); return }
         onFinished = done

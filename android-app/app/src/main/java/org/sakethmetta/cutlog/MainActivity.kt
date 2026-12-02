@@ -6,7 +6,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -44,6 +43,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,24 +90,9 @@ class MainActivity : ComponentActivity() {
     private var display by mutableStateOf(false)
     private var seeThrough by mutableStateOf(true)
     private var calm by mutableStateOf(false)
-    private var draft by mutableStateOf("")
     private var dim by mutableFloatStateOf(0f)
 
-    // Fallback only: Google's dialog, used when the phone has no in-app recognizer. It ends at the first pause.
-    private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val text = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return@registerForActivityResult
-        draft = if (draft.isBlank()) text else "$draft $text"
-        if (vm.prefs.autoSend) { vm.askOptimus(draft.trim()); draft = "" }
-    }
-
-    // In-app dictation that keeps listening through pauses until the mic is tapped again (Voice.kt).
-    private var listening by mutableStateOf(false)
-    private val voice by lazy {
-        Voice(this, { vm.prefs.lang },
-            onText = { draft = it },
-            onDone = { text, reason -> if (talk != "off") onTurn(text, reason) else onDictated(text, reason) },
-            onListening = { listening = it })
-    }
+    // Settings' "Test voice" speaks here; conversations speak in OptimusService.
     private val speaker by lazy { Speaker(this) { vm.prefs.lang } }
     private var natural: NaturalSpeaker? = null
     /** The natural voice when it is downloaded and switched on in Settings, else the phone's own voice. */
@@ -116,74 +101,30 @@ class MainActivity : ComponentActivity() {
             natural ?: NaturalSpeaker(this, { vm.prefs.voiceId }, { vm.prefs.voiceSpeed }).also { natural = it }
         else speaker
     private var current: Talker? = null
-    private var wantTalk = false
+
+    // Optimus is voice only and runs in OptimusService (wake word, conversation, screen off). The app starts it.
+    private var afterMic: (() -> Unit)? = null
     private val micPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) vm.toast = "Allow the microphone to talk to Optimus"
-        else if (wantTalk) talkListen() else voice.start(draft)
+        else afterMic?.invoke()
+        afterMic = null
     }
-
-    private fun onDictated(text: String, reason: String) {
-        draft = text
-        when (reason) {
-            "stopped" -> if (vm.prefs.autoSend && text.isNotBlank()) { vm.askOptimus(text.trim()); draft = "" }
-            "quiet" -> vm.toast = "Stopped listening after a long pause"
-            else -> vm.toast = reason
-        }
-    }
-
-    // Conversation mode: listen -> send (short spoken answer) -> read it aloud -> listen again, hands free.
-    // talk is "off", "listening", "thinking" or "speaking".
-    private var talk by mutableStateOf("off")
 
     private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    private fun withMic(then: () -> Unit) { if (hasMic()) then() else { afterMic = then; micPerm.launch(Manifest.permission.RECORD_AUDIO) } }
 
+    /** Talk button: start a conversation, or end the one running. */
     private fun toggleTalk() {
-        if (talk != "off") { endTalk(); return }
-        if (!voice.available()) { vm.toast = "No speech recognizer on this phone"; return }
-        if (voice.listening) voice.cancel()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        (talker() as? NaturalSpeaker)?.warm() // load the voice model while he talks
-        if (hasMic()) talkListen() else { wantTalk = true; micPerm.launch(Manifest.permission.RECORD_AUDIO) }
-    }
-
-    private fun talkListen() {
-        wantTalk = false
-        talk = "listening"
-        draft = ""
-        voice.start("", turn = true)
-    }
-
-    private fun onTurn(text: String, reason: String) {
-        when (reason) {
-            "turn" -> {
-                draft = ""
-                if (text.isBlank()) { talkListen(); return }
-                talk = "thinking"
-                vm.askOptimus(text.trim(), voice = true) { reply ->
-                    if (talk == "off") return@askOptimus
-                    if (reply.isNullOrBlank()) { talkListen(); return@askOptimus }
-                    talk = "speaking"
-                    current = talker().also { it.speak(reply) { if (talk == "speaking") talkListen() } }
-                }
-            }
-            "quiet" -> { endTalk(); vm.toast = "Conversation ended after a long pause" }
-            "stopped" -> endTalk()
-            else -> { endTalk(); vm.toast = reason }
-        }
-    }
-
-    /** Tap while it speaks: cut the reply and listen. */
-    private fun interruptTalk() {
-        if (talk == "speaking") { current?.stop(); talkListen() }
-    }
-
-    private fun endTalk() {
-        talk = "off"
-        wantTalk = false
-        voice.cancel()
+        if (OptimusLive.inConversation) { OptimusService.send(this, OptimusService.ACTION_END); return }
         current?.stop()
-        natural?.unload() // give the model's memory back between conversations
-        if (!display) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        withMic { OptimusService.send(this, OptimusService.ACTION_TALK) }
+    }
+
+    private fun interruptTalk() = OptimusService.send(this, OptimusService.ACTION_INTERRUPT)
+
+    private fun setWake(on: Boolean) {
+        if (!on) { vm.prefs.wakeWord = false; if (OptimusLive.state != "off") OptimusService.send(this, OptimusService.ACTION_WAKE_OFF); return }
+        withMic { vm.prefs.wakeWord = true; OptimusService.send(this, OptimusService.ACTION_WAKE_ON) }
     }
 
     private val hcPerms = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
@@ -240,6 +181,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.refresh()
         runCatching { SyncWorker.kick(this) }
+        if (vm.prefs.wakeWord && OptimusLive.state == "off" && hasMic()) OptimusService.send(this, OptimusService.ACTION_WAKE_ON)
     }
 
     private fun applySeeThrough() {
@@ -261,32 +203,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun toggleVoice() {
-        if (talk != "off") { endTalk(); return }
-        if (voice.listening) { voice.stop(); return }
-        if (!voice.available()) { dialogVoice(); return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) voice.start(draft)
-        else micPerm.launch(Manifest.permission.RECORD_AUDIO)
-    }
-
-    override fun onPause() {
-        super.onPause()
-        if (talk != "off") endTalk() else if (voice.listening) voice.stop()
-    }
-
     override fun onDestroy() {
-        voice.release()
         speaker.release()
         natural?.release()
         super.onDestroy()
-    }
-
-    private fun dialogVoice() {
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, vm.prefs.lang)
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to The System")
-        try { speech.launch(i) } catch (e: Exception) { vm.toast = "No speech recognizer on this phone" }
     }
 
     private fun pinWidget() {
@@ -304,6 +224,10 @@ class MainActivity : ComponentActivity() {
     private fun AppScaffold() {
         var tab by rememberSaveable { mutableStateOf(Tab.Status) }
         var settings by rememberSaveable { mutableStateOf(!vm.prefs.configured) }
+        var wakeOn by remember { mutableStateOf(vm.prefs.wakeWord) }
+        // A finished Optimus turn (in the service): reload messages and today's log, show the XP popup.
+        LaunchedEffect(OptimusLive.turns) { if (OptimusLive.turns > 0) vm.afterOptimus(OptimusLive.lastDing.also { OptimusLive.lastDing = null }) }
+        LaunchedEffect(OptimusLive.error) { OptimusLive.error?.let { vm.toast = it; OptimusLive.error = null } }
         val pending by vm.pending.collectAsState()
         // The header and nav bar are opaque; content is padded by their measured height so nothing sits under them.
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -315,7 +239,7 @@ class MainActivity : ComponentActivity() {
                 Tab.Status -> StatusScreen(vm, pad)
                 Tab.Today -> TodayScreen(vm, pad) { vm.syncHealth() }
                 Tab.Lift -> LiftScreen(vm, pad)
-                Tab.Optimus -> OptimusScreen(vm, PaddingValues(top = topH, bottom = bottomH), draft, { draft = it }, listening && talk == "off", ::toggleVoice, talk, ::toggleTalk, ::interruptTalk)
+                Tab.Optimus -> OptimusScreen(vm, PaddingValues(top = topH, bottom = bottomH), OptimusLive.state, OptimusLive.heard, wakeOn, ::toggleTalk, ::interruptTalk) { wakeOn = it; setWake(it) }
                 Tab.Trends -> TrendsScreen(vm, pad)
             }
             TopBar(tab, pending, onSettings = { settings = true }, onHeight = { topH = with(density) { it.toDp() } })
@@ -357,7 +281,8 @@ class MainActivity : ComponentActivity() {
                 Icon(Icons.Filled.Settings, "Settings", tint = Sys.dim, modifier = Modifier.size(22.dp).clickable(onClick = onSettings))
             }
             Spacer(Modifier.height(8.dp))
-            if (tab != Tab.Status && tab != Tab.Trends) {
+            // Optimus always logs to today, so it has no day picker.
+            if (tab != Tab.Status && tab != Tab.Trends && tab != Tab.Optimus) {
                 val isToday = vm.date == vm.today
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.ChevronLeft, "Previous day", tint = Sys.cyan, modifier = Modifier.size(32.dp).clickable { vm.shiftDate(-1) })

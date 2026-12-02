@@ -17,13 +17,13 @@ const FIND_TOOL = {
   },
 };
 
-async function chat(messages, tools, signal) {
+async function chat(messages, tools, signal, numPredict = 1500) {
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: QWEN_MODEL, messages, tools, stream: false, think: THINK, keep_alive: -1,
-      options: { temperature: 0.3, num_predict: 1500 },
+      options: { temperature: 0.3, num_predict: numPredict },
     }),
     signal,
   });
@@ -54,7 +54,16 @@ export const finalText = (s) => {
  * One Optimus turn. Returns the reply text; throws when the model is unreachable or never answers.
  * ctx.offered and ctx.calls record what happened, for the logs.
  */
-export async function runQwen({ system, prompt, query, box, ctx, signal, core }) {
+/** A failed tool's result, worded so a small model cannot mistake it for an empty result. */
+export function failureContent(name, text) {
+  return JSON.stringify({
+    ERROR: `${name} FAILED. This is an error, not an empty result.`,
+    detail: String(text || "").slice(0, 400),
+    tell_saketh: "Say this tool failed and, in a few words, why. Do not say nothing was found.",
+  });
+}
+
+export async function runQwen({ system, prompt, query, box, ctx, signal, core, voice = false }) {
   if (!OLLAMA_URL) throw new Error("OLLAMA_URL is not set.");
   const active = new Map();
   const add = (name) => {
@@ -72,7 +81,8 @@ export async function runQwen({ system, prompt, query, box, ctx, signal, core })
   const messages = [{ role: "system", content: system }, { role: "user", content: THINK ? prompt : `${prompt}\n/no_think` }];
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const tools = [FIND_TOOL, ...[...active.values()].map((e) => box.ollamaTool(e))];
-    const out = await chat(messages, tools, signal);
+    // Voice replies are short; tool calls fit well under this too.
+    const out = await chat(messages, tools, signal, voice ? 400 : 1500);
     const msg = out.message || {};
     ctx.promptTokens = Math.max(ctx.promptTokens || 0, out.prompt_eval_count || 0);
     const calls = msg.tool_calls?.length ? msg.tool_calls : textToolCalls(msg.content);
@@ -95,7 +105,7 @@ export async function runQwen({ system, prompt, query, box, ctx, signal, core })
       } else {
         const r = await box.call(name, args, ctx);
         if (box.has(name)) add(name);
-        content = r.text;
+        content = r.ok ? r.text : failureContent(name, r.text);
         ctx.calls.push({ name, ok: r.ok });
       }
       messages.push({ role: "tool", tool_name: name, content });
