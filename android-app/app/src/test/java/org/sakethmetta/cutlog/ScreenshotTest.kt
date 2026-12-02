@@ -95,7 +95,7 @@ class ScreenshotTest {
 
     @Test fun lift() { launch(); tab("LIFT"); save("3-lift") }
 
-    @Test fun coach() { launch(); tab("COACH"); save("4-coach") }
+    @Test fun optimus() { launch(); tab("OPTIMUS"); save("4-optimus") }
 
     @Test @Config(qualifiers = "w400dp-h1400dp-xhdpi") fun trends() { launch(); tab("TRENDS"); save("5-trends") }
 

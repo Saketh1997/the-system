@@ -65,8 +65,8 @@ export async function priorityQuests(limit = 8) {
   return quests.slice(0, limit);
 }
 
-// ------------------------------------------------------------------ coach tools: find and complete tasks
-// Used by the coach (voice agent) so "I did my workout" or "done with the laundry" closes the Vikunja task.
+// ------------------------------------------------------------------ Optimus tools: find and complete tasks
+// Used by Optimus (voice agent) so "I did my workout" or "done with the laundry" closes the Vikunja task.
 // Completing a task fires Vikunja's webhook, so Chip pays the quest XP into The System as usual.
 async function req(method, path, body) {
   if (!TOKEN) throw new Error("Vikunja is not connected (no VIKUNJA_TOKEN).");
@@ -124,4 +124,47 @@ export async function setTaskDone(id, done = true) {
   // A repeating task comes back open with a new due date; that still counts as done.
   if (done && cur.repeat_after > 0 || done && (cur.repeat_mode || 0) !== 0) r.note = `Repeating task: done, next due ${r.due || "later"}.`;
   return r;
+}
+
+/** "2026-12-02T18:00" (no zone) is read as local time in TZ; a date alone gets `defaultTime`. Returns ISO UTC. */
+export function localToIso(s, defaultTime = "09:00") {
+  const str = String(s).trim();
+  if (/[zZ]$|[+-]\d\d:?\d\d$/.test(str)) return new Date(str).toISOString();
+  const m = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2})(?::\d{2})?)?$/.exec(str);
+  if (!m) throw new Error(`Bad date/time "${s}". Use YYYY-MM-DD or YYYY-MM-DDTHH:MM.`);
+  const local = `${m[1]}T${(m[2] || defaultTime).padStart(5, "0")}:00`;
+  const tz = process.env.TZ || "America/New_York";
+  // Offset of TZ at that moment (twice, so a guess on the far side of a DST switch corrects itself).
+  let t = Date.parse(local + "Z");
+  for (let i = 0; i < 2; i++) {
+    const name = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" }).formatToParts(new Date(t)).find((p) => p.type === "timeZoneName").value;
+    const o = /GMT([+-])(\d\d):?(\d\d)?/.exec(name);
+    const off = o ? (o[1] === "-" ? -1 : 1) * (Number(o[2]) * 60 + Number(o[3] || 0)) : 0;
+    t = Date.parse(local + "Z") - off * 60000;
+  }
+  return new Date(t).toISOString();
+}
+
+/** New task in the named project (closest title match) or Saketh's default Vikunja project. remind_at adds a reminder. */
+export async function createTask({ title, description = "", due, remind_at, project, priority = 0 }) {
+  let p = null;
+  if (project) {
+    const projects = (await getAll("/projects")).filter((x) => x.id > 0 && !x.is_archived);
+    const q = words(project);
+    const scored = projects.map((x) => ({ x, s: q.filter((w) => words(x.title).some((t) => t.startsWith(w) || w.startsWith(t))).length }))
+      .filter((r) => r.s > 0).sort((a, b) => b.s - a.s);
+    p = scored[0]?.x || null;
+    if (!p) throw new Error(`No project matching "${project}". Leave project empty for the default project.`);
+  } else {
+    const user = await req("GET", "/user");
+    const id = user?.settings?.default_project_id;
+    if (!id) throw new Error("No default Vikunja project is set. Name a project.");
+    p = await req("GET", `/projects/${id}`);
+  }
+  const body = { title, description, priority };
+  if (due) body.due_date = localToIso(due, "23:59");
+  if (remind_at) body.reminders = [{ reminder: localToIso(remind_at) }];
+  const t = await req("PUT", `/projects/${p.id}/tasks`, body);
+  cache.at = 0;
+  return { ...brief(t, p.title), ...(remind_at ? { remind_at: body.reminders[0].reminder } : {}) };
 }

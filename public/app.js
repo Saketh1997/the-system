@@ -183,7 +183,7 @@
     };
 
     $("foodList").innerHTML = day.foods.map((f) => `<li>
-      <span class="name">${esc(f.name)}${f.source === "coach" ? '<span class="src">coach</span>' : ""}</span>
+      <span class="name">${esc(f.name)}${(f.source === "optimus" || f.source === "coach") ? '<span class="src">optimus</span>' : ""}</span>
       <span class="nums">${fmt(f.kcal)} kcal · ${fmt(f.protein)} g</span>
       <button class="del" data-id="${f.id}" aria-label="Delete ${esc(f.name)}">&times;</button></li>`).join("");
 
@@ -244,7 +244,7 @@
       return `<div class="group"><div class="group-head">${esc(g.name)}<span>${fmt(vol)} lb volume</span></div>
         ${g.sets.map((s, i) => `<div class="setrow"><span class="i">${i + 1}</span><span class="v">${s.reps} × ${s.weight || "BW"}${s.weight ? " lb" : ""}</span>
         <button class="del" data-id="${s.id}" aria-label="Delete set">&times;</button></div>`).join("")}</div>`;
-    }).join("") : `<div class="empty">No sets yet. Tap an exercise, enter reps and weight, then Log. Or tell the coach "3 sets of 8 bench at 135".</div>`;
+    }).join("") : `<div class="empty">No sets yet. Tap an exercise, enter reps and weight, then Log. Or tell Optimus "3 sets of 8 bench at 135".</div>`;
   }
 
   $("splitSeg").addEventListener("click", (e) => {
@@ -282,7 +282,7 @@
     await loadDay();
   });
 
-  // ---------- COACH ----------
+  // ---------- OPTIMUS ----------
   function inline(s) {
     return esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
   }
@@ -318,14 +318,14 @@
   function bubble(m) {
     if (m.role === "user") return `<div class="bubble user">${esc(m.content)}</div>`;
     const logs = (m.logs || []).length ? `<div class="logs">${m.logs.map((l) => `<span>${esc(l)}</span>`).join("")}</div>` : "";
-    const err = m.content.startsWith("Coach error:") ? " error" : "";
+    const err = /^(Optimus|Coach) error:/.test(m.content) ? " error" : ""; // older messages say "Coach error:"
     return `<div class="bubble assistant${err}">${md(m.content)}${logs}</div>`;
   }
 
-  function renderCoach(extra = "") {
+  function renderOptimus(extra = "") {
     const msgs = state.messages;
     $("thread").innerHTML = (msgs.length ? msgs.map(bubble).join("")
-      : `<div class="empty">Tap the mic and talk. Example: "Had the morning coffee and 4 egg bhurji with half rice. Did 3 sets of 8 bench at 135." The coach logs it and answers.</div>`) + extra;
+      : `<div class="empty">Tap the mic and talk. Example: "Had the morning coffee and 4 egg bhurji with half rice. Did 3 sets of 8 bench at 135." Optimus logs it and answers.</div>`) + extra;
     $("promptChips").innerHTML = PROMPTS.map((p) => `<button class="chip" type="button">${esc(p)}</button>`).join("");
     window.scrollTo(0, document.body.scrollHeight);
   }
@@ -336,7 +336,7 @@
 
   async function loadMessages() {
     state.messages = await api("/api/messages");
-    renderCoach();
+    renderOptimus();
   }
 
   async function sendMsg() {
@@ -348,12 +348,12 @@
     state.messages.push({ role: "user", content: text });
     const t0 = Date.now();
     const thinking = () => `<div class="bubble assistant thinking" id="thinking">Thinking… ${Math.round((Date.now() - t0) / 1000)} s</div>`;
-    renderCoach(thinking());
+    renderOptimus(thinking());
     const tick = setInterval(() => { const el = $("thinking"); if (el) el.textContent = `Thinking… ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
     try {
-      await send("POST", "/api/coach", { text, date: state.date });
+      await send("POST", "/api/optimus", { text, date: state.date });
     } catch (e) {
-      if (e.message !== "auth" && e.message !== "offline") toast("Coach failed. The reply below has the reason.");
+      if (e.message !== "auth" && e.message !== "offline") toast("Optimus failed. The reply below has the reason.");
     } finally {
       clearInterval(tick);
       state.sending = false; $("sendBtn").disabled = false;
@@ -604,18 +604,18 @@
   });
 
   // ---------- tabs ----------
-  const TABS = ["status", "today", "lift", "coach", "trends"];
+  const TABS = ["status", "today", "lift", "optimus", "trends"];
   function showTab(tab) {
     if (!TABS.includes(tab)) tab = "status";
     state.tab = tab;
     for (const t of TABS) $("view-" + t).hidden = t !== tab;
     document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
-    $("composer").hidden = tab !== "coach";
-    document.body.classList.toggle("coach-open", tab === "coach");
-    if (tab === "coach") loadMessages().catch(() => {});
+    $("composer").hidden = tab !== "optimus";
+    document.body.classList.toggle("optimus-open", tab === "optimus");
+    if (tab === "optimus") loadMessages().catch(() => {});
     if (tab === "trends") loadTrends().catch(() => {});
     if (tab === "status") loadStatus().catch(() => {});
-    if (tab !== "coach") window.scrollTo(0, 0);
+    if (tab !== "optimus") window.scrollTo(0, 0);
   }
   window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 

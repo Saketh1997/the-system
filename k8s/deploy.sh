@@ -43,6 +43,7 @@ apply() {
 
 case "${1:-deploy}" in
 deploy)
+  ssh "$NODE" "mkdir -p ~/projects/claude-builds"   # ask_claude build jobs (hostPath in the manifest)
   rsync -a --exclude='*:Zone.Identifier' --exclude node_modules --exclude data --exclude .env \
         --exclude android --exclude android-app --exclude .git --exclude test ./ "$NODE:$DIR/"
   # Dependencies: same lockfile as Cut Log, so copy its installed node_modules the first time (npm ci over NFS takes ~10 min).

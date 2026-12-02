@@ -1,6 +1,6 @@
 # Saketh fat loss plan (from the Fat Loss Handoff, Oct 28, 2026)
 
-Edit this file to change what the coach knows. The server reads it on every message, so no restart is needed.
+Edit this file to change what Optimus knows. The server reads it on every message, so no restart is needed.
 
 ## Body
 - 6 ft (183 cm) Indian man. About 199 lb on 2026-10-25 (evening). Navel waist 41.5 in on 2026-10-16. Body fat estimate about 25% (22 to 28%).

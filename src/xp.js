@@ -1,7 +1,7 @@
 // XP ledger, skills and levels.
 // One table, xp_events, holds every award. Three sources write to it:
 //   day       the daily rules below, recomputed whenever that day's log changes (edits move the XP both ways)
-//   activity  minutes he logs for a skill (app form or the coach), 15 min = 10 XP like quests
+//   activity  minutes he logs for a skill (app form or Optimus), 15 min = 10 XP like quests
 //   quest     Vikunja quests, forwarded by Chip (Chip owns the quest rules; this app owns levels and skills)
 // Attributes (STR DEX INT WIS END) are separate from XP: score = base from tests + level-up points.
 // Realism rules:
@@ -256,7 +256,7 @@ export function syncDay(date) {
     throw e;
   }
 }
-// Re-score the day the moment the log changes (app form, coach tool, delete).
+// Re-score the day the moment the log changes (app form, Optimus tool, delete).
 onWrite((date) => syncDay(date));
 
 // ref: optional id from the sender (Paper Desk's timer) so a retry never pays twice.

@@ -72,7 +72,7 @@ function changed(date) {
 }
 
 // One-time import of the old Cut Log database (k8s/deploy.sh migrate-cutlog copies it to DATA_DIR/cutlog-import.db).
-// Keeps ids, so coach messages and entry ids stay the same. Refuses if this database already has log rows.
+// Keeps ids, so Optimus messages and entry ids stay the same. Refuses if this database already has log rows.
 function importCutlog() {
   const src = path.join(DATA_DIR, "cutlog-import.db");
   if (!fs.existsSync(src)) return;

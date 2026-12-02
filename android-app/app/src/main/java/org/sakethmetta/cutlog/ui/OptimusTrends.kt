@@ -56,24 +56,24 @@ import org.sakethmetta.cutlog.objects
 import org.sakethmetta.cutlog.strings
 import java.time.LocalDate
 
-// ================================================================================================================ COACH
+// ================================================================================================================ OPTIMUS
 @Composable
-fun CoachScreen(
+fun OptimusScreen(
     vm: AppVM, pad: PaddingValues, draft: String, onDraft: (String) -> Unit, listening: Boolean, onMic: () -> Unit,
     talk: String = "off", onTalk: () -> Unit = {}, onInterrupt: () -> Unit = {},
 ) {
     val list = rememberLazyListState()
     // Messages with a date line wherever the day changes, so last night's chat doesn't read as today's.
     val rows = remember(vm.messages) { withDayLines(vm.messages) }
-    LaunchedEffect(rows.size, vm.coachBusy) { if (rows.isNotEmpty()) list.animateScrollToItem(rows.size) }
+    LaunchedEffect(rows.size, vm.optimusBusy) { if (rows.isNotEmpty()) list.animateScrollToItem(rows.size) }
     Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()).imePadding()) {
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (vm.messages.isEmpty()) item { Hint("Tell the coach what you ate or lifted, or ask about your plan. It logs for you.") }
+            if (vm.messages.isEmpty()) item { Hint("Tell Optimus what you ate or lifted, or ask about your plan. It logs for you.") }
             items(rows, key = { r -> r.first ?: r.second!!.let { "${it.optLong("id")}-${it.optString("created")}-${it.optString("content").hashCode()}" } }) { r ->
                 if (r.first != null) DayLine(r.first!!.removePrefix("day:")) else Bubble(r.second!!)
             }
             item {
-                if (vm.coachBusy) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (vm.optimusBusy) Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(16.dp), color = Sys.cyan, strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp)); Text("Processing…", style = label, color = Sys.cyan)
                 }
@@ -81,7 +81,7 @@ fun CoachScreen(
         }
         if (talk != "off") TalkBar(talk, draft, onInterrupt, onTalk)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            vm.ui.optJSONArray("prompts").strings().forEach { p -> SysChip(p) { vm.sendCoach(p) } }
+            vm.ui.optJSONArray("prompts").strings().forEach { p -> SysChip(p) { vm.askOptimus(p) } }
         }
         Spacer(Modifier.height(8.dp))
         Row(
@@ -110,7 +110,7 @@ fun CoachScreen(
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.size(48.dp).background(Color(0x3300B4FF), RoundedCornerShape(3.dp)).border(1.dp, Sys.electric, RoundedCornerShape(3.dp))
-                    .clickable(enabled = draft.isNotBlank() && !vm.coachBusy) { vm.sendCoach(draft.trim()); onDraft("") },
+                    .clickable(enabled = draft.isNotBlank() && !vm.optimusBusy) { vm.askOptimus(draft.trim()); onDraft("") },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = if (draft.isNotBlank()) Sys.cyan else Sys.faint) }
         }
@@ -151,7 +151,7 @@ private fun DayLine(iso: String) {
     }
 }
 
-/** Conversation status strip. Tap it while the coach speaks to cut in; END stops the conversation. */
+/** Conversation status strip. Tap it while Optimus speaks to cut in; END stops the conversation. */
 @Composable
 private fun TalkBar(talk: String, heard: String, onInterrupt: () -> Unit, onEnd: () -> Unit) {
     val (title, color) = when (talk) {
@@ -195,7 +195,7 @@ private fun Bubble(m: JSONObject) {
     }
 }
 
-/** Just enough Markdown for the coach: **bold** and "- " bullets. */
+/** Just enough Markdown for Optimus: **bold** and "- " bullets. */
 fun md(src: String): AnnotatedString = buildAnnotatedString {
     src.lines().forEachIndexed { li, raw ->
         if (li > 0) append("\n")

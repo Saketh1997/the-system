@@ -9,7 +9,7 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 /**
- * Reads coach replies aloud for conversation mode, with the phone's own text to speech (free, works offline).
+ * Reads Optimus replies aloud for conversation mode, with the phone's own text to speech (free, works offline).
  * The reply is split into sentences and queued, so speech starts at once and stop() can cut it short.
  */
 class Speaker(ctx: Context, private val lang: () -> String) : Talker {

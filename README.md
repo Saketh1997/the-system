@@ -1,6 +1,6 @@
 # The System
 
-An RPG layer on your life, with the Cut Log fat-loss tracker inside it. XP, levels, skills, and five attributes (STR, DEX, INT, WIS, END). Phone web app, Node server, one SQLite file, and the Claude coach from Cut Log.
+An RPG layer on your life, with the Cut Log fat-loss tracker inside it. XP, levels, skills, and five attributes (STR, DEX, INT, WIS, END). Phone web app, Node server, one SQLite file, and Optimus from Cut Log.
 
 This replaced Cut Log on 2026-11-26. It took over Cut Log's data, app token and phone address (NodePort 30880). The phone app upgrades in place.
 
@@ -9,9 +9,9 @@ phone (Android WebView app "The System", or Chrome)
   │  Tailscale, Bearer APP_TOKEN
   ▼
 the-system :8080 (k3s ns tools) ── SQLite /data/system.db
-  │   ├─ Cut Log: foods, sets, body (+ runs), coach chat
+  │   ├─ Cut Log: foods, sets, body (+ runs), Optimus chat
   │   └─ xp_events, attr_points, test_results
-  ├─ Claude Agent SDK coach: log_food, log_body, log_sets, delete_entry, get_history,
+  ├─ Optimus (local Qwen 4B, Claude fallback): log_food, log_body, log_sets, delete_entry, get_history,
   │                          get_exercise_history, log_activity, record_test, get_status
   ▲
   │  POST /api/xp/ingest (INGEST_TOKEN)
@@ -58,7 +58,7 @@ Create the labels in Vikunja once: `str:1..3`, `dex:1..3`, `int:1..3`, `wis:1..3
 
 ## Change the rules
 
-Edit `config/skills.json` for skills, attributes, tests and anchors, campaign mapping, ranks and targets. Edit `config/plan.md` for the coach's diet and training plan. Then run `k8s/deploy.sh`. The server reads skills.json at start; the coach reads plan.md on every message. The calorie targets on the Today tab also live at the top of `public/app.js` (`PLAN`), so keep them in step with `targets`.
+Edit `config/skills.json` for skills, attributes, tests and anchors, campaign mapping, ranks and targets. Edit `config/plan.md` for Optimus's diet and training plan. Then run `k8s/deploy.sh`. The server reads skills.json at start; Optimus reads plan.md on every message. The calorie targets on the Today tab also live at the top of `public/app.js` (`PLAN`), so keep them in step with `targets`.
 
 ## Deploy (k3s, from the laptop)
 
@@ -77,8 +77,8 @@ Secrets: `cutlog-secrets` holds the Claude token and the APP_TOKEN seed, and is 
 **Public address:** https://system.sakethmetta.org, a public hostname on the dashboard-managed my-server Cloudflare tunnel that points at `the-system.tools.svc.cluster.local:80`. It works without Tailscale, and every `/api` route needs the app token. No Cloudflare Access in front, because the app's token-based API calls would break behind a login page. On Tailscale, `http://100.99.137.31:30880` also works.
 
 **Android (native, 3.0, 2026-11-26):** `android-app/` is a Kotlin + Jetpack Compose app; `android-app/build.sh` builds `build/the-system.apk` (about 5 MB, R8 shrink without obfuscation). Same package id `org.sakethmetta.cutlog` and `android/keystore.jks`, so it installs over Cut Log / the WebView app and keeps the server address (prefs `cutlog`) and token (prefs `web`). A saved Tailscale address (`http://100.x`) is moved once to the public one.
-- **Offline first:** every GET is cached in Room; writes made offline go to an outbox, show at once (marked "queued"), and a WorkManager job sends them when the network is back (and every 15 minutes refreshes status, quests and the widget). The coach needs the network.
-- **Screens:** Status (level, segmented XP bar, attributes with tests, banked points, priority quests, skills, activity and test logging, XP feed with habituation), Today, Lift, Coach (voice via the system recognizer), Trends, Settings. "[ LEVEL UP ]" popups from each write's `ding`, and a notification for level-ups that happen elsewhere (Chip quests).
+- **Offline first:** every GET is cached in Room; writes made offline go to an outbox, show at once (marked "queued"), and a WorkManager job sends them when the network is back (and every 15 minutes refreshes status, quests and the widget). Optimus needs the network.
+- **Screens:** Status (level, segmented XP bar, attributes with tests, banked points, priority quests, skills, activity and test logging, XP feed with habituation), Today, Lift, Optimus (voice via the system recognizer), Trends, Settings. "[ LEVEL UP ]" popups from each write's `ding`, and a notification for level-ups that happen elsewhere (Chip quests).
 - **Display mode** (monitor icon, or "Open in display mode" in Settings): full-screen, keep-awake status screen for a spare phone. Clock, level, attributes, quests and today; two columns in landscape; refreshes every 5 min, shifts a few dp each minute against burn-in, dims 23:00 to 06:30. Tap for Exit.
 - **Widget** "The System": stretch it to a full home-screen page. Level, rank, XP bar, the five attributes, as many priority quests as fit (tap one to open it in Vikunja), and today's intake. Glass background in the same theme.
 - **Health Connect** (Settings toggle): fills steps, sleep, runs (miles + minutes), other cardio and the morning weight for today and the 2 days before. It only raises a value or fills an empty one, so typed entries win.
@@ -86,13 +86,13 @@ Secrets: `cutlog-secrets` holds the Claude token and the APP_TOKEN seed, and is 
 - **Checks:** `./build.sh shots` renders every screen and the widget from saved server answers (`app/src/test/resources/fixtures`) into `android-app/screenshots/`; `SYSTEM_TOKEN=... ./build.sh live` runs the data layer (cache + outbox round trip) against the real server. No emulator here: /dev/kvm needs the kvm group.
 - The old WebView shell in `android/` is kept only for its keystore and `server.url`.
 
-The server side for the apps: `/api/config` also returns `ui` (`config/ui.json`: plan targets, quick foods, splits, coach prompts; keep in step with `config/plan.md`), and `GET /api/quests` lists open priority quests from Vikunja (5-minute cache, read-only, token from secret `quest-agent`/VIKUNJA_TOKEN).
+The server side for the apps: `/api/config` also returns `ui` (`config/ui.json`: plan targets, quick foods, splits, Optimus prompts; keep in step with `config/plan.md`), and `GET /api/quests` lists open priority quests from Vikunja (5-minute cache, read-only, token from secret `quest-agent`/VIKUNJA_TOKEN).
 
 **Tests:** `npm test` (needs Node 22.13 or newer).
 
 ## API (Bearer APP_TOKEN)
 
-Everything from Cut Log (`/api/day/...`, `/api/summary`, `/api/coach`, `/api/export` ...). Body logging also takes `run_mi` and `run_min`. Every write replies with `ding: {awards, levelUps, attrUps}` for the "[Ding!]" toasts. New routes:
+Everything from Cut Log (`/api/day/...`, `/api/summary`, `/api/optimus`, `/api/export` ...). Body logging also takes `run_mi` and `run_min`. Every write replies with `ding: {awards, levelUps, attrUps}` for the "[Ding!]" toasts. New routes:
 
 | Method | Path | What it does |
 | --- | --- | --- |

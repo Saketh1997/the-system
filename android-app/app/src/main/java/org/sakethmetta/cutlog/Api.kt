@@ -17,7 +17,7 @@ class ApiException(val code: Int, message: String) : Exception(message)
 class Api(private val prefs: Prefs) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS) // a coach turn can take a minute or two
+        .readTimeout(180, TimeUnit.SECONDS) // an Optimus turn can take a minute or two
         .build()
     private val json = "application/json".toMediaType()
 

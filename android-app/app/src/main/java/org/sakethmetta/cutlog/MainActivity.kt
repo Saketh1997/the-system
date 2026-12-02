@@ -68,7 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.sakethmetta.cutlog.ui.Backdrop
-import org.sakethmetta.cutlog.ui.CoachScreen
+import org.sakethmetta.cutlog.ui.OptimusScreen
 import org.sakethmetta.cutlog.ui.DingOverlay
 import org.sakethmetta.cutlog.ui.DisplayScreen
 import org.sakethmetta.cutlog.ui.LiftScreen
@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
     private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val text = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return@registerForActivityResult
         draft = if (draft.isBlank()) text else "$draft $text"
-        if (vm.prefs.autoSend) { vm.sendCoach(draft.trim()); draft = "" }
+        if (vm.prefs.autoSend) { vm.askOptimus(draft.trim()); draft = "" }
     }
 
     // In-app dictation that keeps listening through pauses until the mic is tapped again (Voice.kt).
@@ -118,14 +118,14 @@ class MainActivity : ComponentActivity() {
     private var current: Talker? = null
     private var wantTalk = false
     private val micPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (!ok) vm.toast = "Allow the microphone to talk to the coach"
+        if (!ok) vm.toast = "Allow the microphone to talk to Optimus"
         else if (wantTalk) talkListen() else voice.start(draft)
     }
 
     private fun onDictated(text: String, reason: String) {
         draft = text
         when (reason) {
-            "stopped" -> if (vm.prefs.autoSend && text.isNotBlank()) { vm.sendCoach(text.trim()); draft = "" }
+            "stopped" -> if (vm.prefs.autoSend && text.isNotBlank()) { vm.askOptimus(text.trim()); draft = "" }
             "quiet" -> vm.toast = "Stopped listening after a long pause"
             else -> vm.toast = reason
         }
@@ -159,9 +159,9 @@ class MainActivity : ComponentActivity() {
                 draft = ""
                 if (text.isBlank()) { talkListen(); return }
                 talk = "thinking"
-                vm.sendCoach(text.trim(), voice = true) { reply ->
-                    if (talk == "off") return@sendCoach
-                    if (reply.isNullOrBlank()) { talkListen(); return@sendCoach }
+                vm.askOptimus(text.trim(), voice = true) { reply ->
+                    if (talk == "off") return@askOptimus
+                    if (reply.isNullOrBlank()) { talkListen(); return@askOptimus }
                     talk = "speaking"
                     current = talker().also { it.speak(reply) { if (talk == "speaking") talkListen() } }
                 }
@@ -297,7 +297,7 @@ class MainActivity : ComponentActivity() {
 
     private enum class Tab(val title: String, val icon: ImageVector) {
         Status("Status", Icons.Filled.Star), Today("Today", Icons.Filled.Restaurant), Lift("Lift", Icons.Filled.FitnessCenter),
-        Coach("Coach", Icons.Filled.Forum), Trends("Trends", Icons.AutoMirrored.Filled.ShowChart),
+        Optimus("Optimus", Icons.Filled.Forum), Trends("Trends", Icons.AutoMirrored.Filled.ShowChart),
     }
 
     @Composable
@@ -315,7 +315,7 @@ class MainActivity : ComponentActivity() {
                 Tab.Status -> StatusScreen(vm, pad)
                 Tab.Today -> TodayScreen(vm, pad) { vm.syncHealth() }
                 Tab.Lift -> LiftScreen(vm, pad)
-                Tab.Coach -> CoachScreen(vm, PaddingValues(top = topH, bottom = bottomH), draft, { draft = it }, listening && talk == "off", ::toggleVoice, talk, ::toggleTalk, ::interruptTalk)
+                Tab.Optimus -> OptimusScreen(vm, PaddingValues(top = topH, bottom = bottomH), draft, { draft = it }, listening && talk == "off", ::toggleVoice, talk, ::toggleTalk, ::interruptTalk)
                 Tab.Trends -> TrendsScreen(vm, pad)
             }
             TopBar(tab, pending, onSettings = { settings = true }, onHeight = { topH = with(density) { it.toDp() } })
@@ -330,7 +330,7 @@ class MainActivity : ComponentActivity() {
                 onSeeThrough = { seeThrough = it; vm.prefs.seeThrough = it; applySeeThrough() },
                 onCalm = { calm = it; vm.prefs.calm = it },
                 onAddWidget = { pinWidget() },
-                onVoiceTest = { current?.stop(); current = talker().also { it.speak("Hello Saketh. This is your coach, speaking from the phone. Ready when you are.") {} } },
+                onVoiceTest = { current?.stop(); current = talker().also { it.speak("Hello Saketh. This is Optimus, speaking from the phone. Ready when you are.") {} } },
             ),
         ) { settings = false }
     }

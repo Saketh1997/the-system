@@ -27,8 +27,8 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: openclaw
-          image: ghcr.io/openclaw/openclaw:latest
-          imagePullPolicy: Always
+          image: ghcr.io/openclaw/openclaw:2026.11.12   # pinned exact version (no surprise upgrades); config is written by this version
+          imagePullPolicy: IfNotPresent
           command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured"]
           env:
             - { name: NODE_ENV, value: production }

@@ -1,7 +1,7 @@
 {
   "name": "the-system",
   "version": "2.0.0",
-  "description": "The System: RPG life tracker (XP, levels, skills, STR/DEX/INT/WIS/END) with the Cut Log fat loss tracker and a Claude coach",
+  "description": "The System: RPG life tracker (XP, levels, skills, STR/DEX/INT/WIS/END) with the Cut Log fat loss tracker and Optimus, a voice assistant (local Qwen 4B with a Claude fallback)",
   "main": "src/server.js",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",

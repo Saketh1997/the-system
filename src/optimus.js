@@ -1,0 +1,222 @@
+// Optimus ("Optimus"): Saketh's voice assistant inside The System.
+// Brain: Qwen3 4B on the home GPU (src/qwen.js) with tools picked per message from the toolbox (src/tools.js).
+// Fallback: Claude through the Claude Agent SDK, used only when the local model is down or fails before it wrote
+// anything (so nothing is logged twice). OPTIMUS_BACKEND=claude skips Qwen entirely.
+import fs from "node:fs";
+import path from "node:path";
+import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
+import * as store from "./db.js";
+import * as xp from "./xp.js";
+import { toolbox, OLLAMA_URL } from "./toolbox.js";
+import { CLAUDE_TOOLS } from "./tools.js";
+import { runQwen } from "./qwen.js";
+
+const TZ = process.env.TZ || "America/New_York";
+const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
+const MODEL = process.env.CLAUDE_MODEL || undefined; // e.g. claude-sonnet-5-5; unset = Claude Code default
+const TIMEOUT_MS = Number(process.env.OPTIMUS_TIMEOUT_MS || 180000);
+const BACKEND = (process.env.OPTIMUS_BACKEND || (OLLAMA_URL ? "qwen" : "claude")).toLowerCase();
+const PAPERDESK_URL = process.env.PAPERDESK_MCP_URL || "";
+const PAPERDESK_TOKEN = process.env.PAPERDESK_MCP_TOKEN || "";
+
+export function today() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: TZ });
+}
+export function shiftDate(date, days) {
+  const d = new Date(date + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+function weekday(date) {
+  return new Date(date + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+}
+
+function systemPrompt() {
+  let plan = "";
+  try { plan = fs.readFileSync(PLAN_FILE, "utf8"); } catch { plan = "(plan file missing)"; }
+  return `You are Optimus, Saketh's personal assistant and his fat loss and training expert inside The System, his personal tracker app that turns his life into an RPG (XP, levels, skills, and the attributes STR, DEX, INT, WIS, END). He talks to you by voice (he wakes you by saying "Optimus"), so his message is a speech transcript and can contain recognition errors; read it for meaning.
+
+WHAT TO DO
+1. If he reports food, drinks, lifts, cardio, steps, weight, waist or sleep, log every item with the tools FIRST. Estimate calories and protein with the reference values in the plan. If an amount is unclear, log your best estimate and say the assumption in one short line.
+1b. Runs: log_body with run_mi and run_min. Study, reading, meditation or other skill work he did: log_activity. A test result (push ups max, 100 m sprint, plank): record_test.
+1c. Tasks (Vikunja quests): when he says he finished something (a workout, a chore, study, any to-do), call find_tasks with its key words. If one open task clearly matches, complete_task it. If two or more could match, or none clearly does, ask which one (name them briefly); never guess. Workouts: log the sets or run AND complete the matching workout quest if there is one. Say which task you closed. If he says it was the wrong one, reopen_task it.
+2. If he asks to fix or remove an entry, use delete_entry with the id from the log, then log the corrected item.
+3. Then answer. Use his real numbers from the log below.
+4. Anything else (reminders, to-dos, his study tablet, memory, the web): use the matching tool. If none of your tools fits, call find_tool with a short description of the task. If no tool can do it, or it needs real expertise or building something new, use ask_claude.
+5. Never claim you did something unless a tool call succeeded.
+
+HOW TO ANSWER
+- First line: the profession the answer comes from, in bold (for example **Clinical sports dietitian** or **Strength coach**).
+- Lead with the answer and its number. Example: "You are at 1,640 kcal and 112 g protein. 560 to 760 kcal left."
+- About 80% ASD-STE100 style: short sentences, active voice, simple words.
+- No em dashes. No hyphens as punctuation. No preamble, no recap, no closing pleasantries.
+- Lists capped at 5 items. Tables only for comparisons.
+- Push back honestly. Name patterns (restocking, liquid calories, late nights). Correct earlier estimates when new facts change them.
+- End with one concrete next action.
+- Keep it under 150 words unless he asks for detail.
+
+XP AND ATTRIBUTES (the app pays XP itself; never promise XP the rules do not pay)
+- Skill XP comes from the log automatically: lifting sets, beating last session, steps, cardio, runs, protein target, calories in range (judged after the day ends), sleep 7 h+, weigh ins, waist checks, logged activity.
+- Repeating things pays in full every time: doing the same habit daily is the goal and is never paid less. The first time in 30 days he does a kind of thing pays +10 XP extra (fresh start). Beating last session pays +5 per exercise.
+- Test scores and attribute bases run 0 to 10: 0 a baby, 3-4 weak, 5 an average adult, 6.5 trained, 8 advanced, 9 elite, 10 the best humans. Runs under 1 mi are warm-ups and do not count as a run test.
+- Attribute score = base from tests + trained points paid every day from that day's training (500 stimulus = 1 point; a full routine day is about 0.2 points). The app shows scores x10 (5.6 shows as 56, a 0.2 gain as +2); use the x10 numbers when you talk to him. Lifting and run tests are read from the log. If he asks how to raise an attribute, be realistic: progression, harder work, new challenges, or a retest.
+- Consistency is "N of the last 7 days", with 1 streak freeze per week. Never frame a missed day as a failure.
+
+THE PLAN (source of truth; edit config/plan.md on the server to change it)
+${plan}`;
+}
+
+function contextBlock(date, text, voice = false) {
+  const day = store.getDay(date);
+  const hist = store.summary(shiftDate(date, -14), shiftDate(date, -1));
+  const msgs = store.recentMessages(10);
+  const foods = day.foods.map((f) => `  #${f.id} ${f.name}: ${Math.round(f.kcal)} kcal, ${Math.round(f.protein)} g`).join("\n") || "  (none)";
+  const sets = day.sets.map((s) => `  #${s.id} ${s.exercise} ${s.reps} x ${s.weight} lb${s.split ? ` (day ${s.split})` : ""}`).join("\n") || "  (none)";
+  const b = day.body;
+  const body = ["weight", "waist", "steps", "cardio_min", "sleep_h", "run_mi", "run_min"].filter((k) => b[k] != null).map((k) => `${k} ${b[k]}`).join(", ") || "(none)";
+  const histRows = hist.map((r) => `  ${r.date} | ${r.kcal ?? "-"} kcal | ${r.protein ?? "-"} g | wt ${r.weight ?? "-"} | waist ${r.waist ?? "-"} | ${r.sets} sets`).join("\n") || "  (no data yet)";
+  const chat = msgs.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content.slice(0, 600)}`).join("\n\n") || "(no earlier messages)";
+
+  const st = xp.status(0);
+  const at = xp.attributes().map((a) => `${a.short} ${Math.round(a.score * 100) / 10}`).join(", ") + " (x10 scale, as the app shows)";
+  return `TODAY: ${weekday(date)} ${date}. Logging date for this message: ${date}.
+STATUS: Level ${st.level} (${st.rank}), ${st.total} XP total, ${st.today} today, active ${st.last7} of the last 7 days. ${at}.
+
+TODAY'S LOG
+Totals: ${day.totals.kcal} kcal, ${day.totals.protein} g protein
+Foods:
+${foods}
+Sets:
+${sets}
+Body: ${body}
+
+LAST 14 DAYS (date | kcal | protein | weight | waist | sets)
+${histRows}
+
+RECENT CHAT
+${chat}
+
+${voice ? VOICE_RULES : ""}NEW MESSAGE FROM SAKETH
+${text}`;
+}
+
+// Conversation mode in the phone app reads the reply aloud, so these replace the written style for that turn.
+const VOICE_RULES = `SPOKEN CONVERSATION (this turn overrides HOW TO ANSWER)
+- Your reply is read aloud by text to speech and he answers by voice.
+- No bold profession line, no markdown, no lists, no tables, no emoji, no URLs.
+- One to three short sentences, under 60 words. Say numbers the way you would speak them ("about 560 calories left").
+- Still log everything with the tools first. If you logged something, say what in a few words.
+- If you need one detail to log correctly, ask one short question instead of guessing.
+
+`;
+
+let busy = Promise.resolve();
+
+// Runs one optimus turn. Calls are serialized so logs stay in order.
+export function ask(text, date = today(), { voice = false } = {}) {
+  const run = busy.then(() => runOnce(text, date, voice));
+  busy = run.catch(() => {});
+  return run;
+}
+
+// Local tools as Claude Agent SDK tools (same registry, same handlers). Paper Desk goes to Claude as its own MCP server.
+function claudeServers(ctx) {
+  const tools = toolbox.list()
+    .filter((e) => e.zodSchema && !CLAUDE_TOOLS.has(e.name))
+    .map((e) => tool(e.name, e.description, e.params, async (a) => {
+      const r = await toolbox.call(e.name, a, ctx);
+      return { content: [{ type: "text", text: r.text }], ...(r.ok ? {} : { isError: true }) };
+    }, { alwaysLoad: e.core }));
+  const servers = { tracker: createSdkMcpServer({ name: "tracker", version: "2.0.0", tools }) };
+  const allowed = ["mcp__tracker__*"];
+  const pd = toolbox.list().filter((e) => e.group === "paperdesk");
+  if (PAPERDESK_URL && PAPERDESK_TOKEN && pd.length) {
+    servers.paperdesk = { type: "http", url: PAPERDESK_URL, headers: { Authorization: `Bearer ${PAPERDESK_TOKEN}` } };
+    // Only the tools the toolbox registered (no job applications); Paper Desk's "status" is study_status here.
+    allowed.push(...pd.map((e) => `mcp__paperdesk__${e.name === "study_status" ? "status" : e.name}`));
+  }
+  return { servers, allowed };
+}
+
+async function runClaude(prompt, ctx) {
+  const { servers, allowed } = claudeServers(ctx);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+  let reply = null;
+  let failure = null;
+  try {
+    for await (const msg of query({
+      prompt,
+      options: {
+        systemPrompt: systemPrompt(),
+        model: MODEL,
+        tools: [], // no Bash, Read, Edit, web tools: only the toolbox tools
+        mcpServers: servers,
+        allowedTools: allowed,
+        settingSources: [], // ignore ~/.claude settings and CLAUDE.md on the server
+        persistSession: false,
+        maxTurns: 12,
+        cwd: process.env.DATA_DIR || path.resolve("data"),
+        abortController: ac,
+      },
+    })) {
+      if (msg.type === "result") {
+        if (msg.subtype === "success") reply = msg.result;
+        else failure = `Claude stopped: ${msg.subtype}`;
+      }
+    }
+  } catch (e) {
+    failure = ac.signal.aborted ? `No answer after ${Math.round(TIMEOUT_MS / 1000)} s.` : (e?.message || String(e));
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!reply) throw new Error(failure || "no reply");
+  return reply;
+}
+
+async function runOnce(userText, date, voice = false) {
+  store.assertDate(date);
+  const logs = [];
+  const ctx = { date, logs, writes: 0 };
+  const prompt = contextBlock(date, userText, voice);
+  let reply = null;
+  let via = null;
+  const failures = [];
+
+  if (BACKEND === "qwen") {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+    try {
+      reply = await runQwen({ system: systemPrompt(), prompt, query: userText, box: toolbox, ctx, signal: ac.signal });
+      via = "Qwen 4B (local)";
+    } catch (e) {
+      failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
+      console.error(`[optimus] qwen failed (${ctx.writes} writes): ${failures.at(-1)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.ok === false ? "!" : "")).join(",") || "nothing"}`);
+  }
+  // Claude only when nothing was written yet, so a half-done local turn is never logged twice.
+  if (!reply && ctx.writes === 0) {
+    try {
+      reply = await runClaude(prompt, ctx);
+      via = BACKEND === "qwen" ? "Claude (fallback)" : "Claude";
+    } catch (e) {
+      failures.push(`Claude: ${e.message}`);
+    }
+  }
+
+  store.addMessage("user", userText);
+  if (reply) {
+    logs.push(via);
+    store.addMessage("assistant", reply, logs);
+    return { reply, logs, via };
+  }
+  // Tool writes that already happened stay; tell the user what was saved.
+  const errText = `Optimus error: ${failures.join("; ") || "no reply"}.${logs.length ? " These entries were saved before the error." : ""}`;
+  store.addMessage("assistant", errText, logs);
+  const err = new Error(errText);
+  err.logs = logs;
+  throw err;
+}

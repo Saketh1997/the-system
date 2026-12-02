@@ -30,7 +30,7 @@ Dates are YYYY-MM-DD in America/New_York. "Today" means his local date.
 | GET /api/last-sessions?exercises=Bench press\|Squat | Last session of each exercise (top set) |
 | GET /api/config | Skills, attributes and the tests |
 | GET /api/tests | Recorded attribute tests |
-| GET /api/messages | Recent coach chat |
+| GET /api/messages | Recent Optimus chat |
 
 ## Write (only what he told you; say what you logged)
 

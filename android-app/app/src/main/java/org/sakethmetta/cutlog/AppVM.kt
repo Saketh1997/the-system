@@ -40,7 +40,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     /** Lift tab rest timer: when the rest ends (epoch ms, 0 = off) and how long it is. Kept here so it survives tab switches. */
     var restEndAt by mutableStateOf(0L)
     var restTotalMs by mutableStateOf(90_000L)
-    var coachBusy by mutableStateOf(false); private set
+    var optimusBusy by mutableStateOf(false); private set
     var ding by mutableStateOf<Ding?>(null)
     var toast by mutableStateOf<String?>(null)
     var banner by mutableStateOf<String?>(null); private set
@@ -182,29 +182,29 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     fun startRest(ms: Long = restTotalMs) { restTotalMs = ms; restEndAt = System.currentTimeMillis() + ms }
 
     /** voice = conversation mode: the server answers in short spoken sentences, and onReply gets the text to read
-     *  aloud (null when the coach could not answer). */
-    fun sendCoach(text: String, voice: Boolean = false, onReply: ((String?) -> Unit)? = null) = viewModelScope.launch {
-        if (text.isBlank() || coachBusy) { onReply?.invoke(null); return@launch }
+     *  aloud (null when Optimus could not answer). */
+    fun askOptimus(text: String, voice: Boolean = false, onReply: ((String?) -> Unit)? = null) = viewModelScope.launch {
+        if (text.isBlank() || optimusBusy) { onReply?.invoke(null); return@launch }
         var spoken: String? = null
-        coachBusy = true
+        optimusBusy = true
         messages = messages + JSONObject().put("role", "user").put("content", text).put("id", -1)
         try {
             val body = JSONObject().put("text", text).put("date", date)
             if (voice) body.put("voice", true)
-            val r = repo.api.call("POST", "/api/coach", body) as? JSONObject
+            val r = repo.api.call("POST", "/api/optimus", body) as? JSONObject
             spoken = r?.optString("reply")?.takeIf { it.isNotBlank() }
             showDing(r?.optJSONObject("ding"))
             net { messages = (repo.fetch("/api/messages") as? JSONArray).objects() }
             loadDayNow(date)
             loadStatus()
         } catch (e: IOException) {
-            messages = messages + JSONObject().put("role", "assistant").put("content", "Offline. The coach needs the server; try again when you're online.").put("id", -2)
-            spoken = "I'm offline. The coach needs the server."
+            messages = messages + JSONObject().put("role", "assistant").put("content", "Offline. Optimus needs the server; try again when you're online.").put("id", -2)
+            spoken = "I'm offline. Optimus needs the server."
         } catch (e: ApiException) {
             messages = messages + JSONObject().put("role", "assistant").put("content", "Error: ${e.message}").put("id", -2)
             spoken = "Something went wrong. ${e.message}"
         } finally {
-            coachBusy = false
+            optimusBusy = false
             onReply?.invoke(spoken)
         }
     }

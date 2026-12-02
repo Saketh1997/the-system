@@ -5,8 +5,11 @@ import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import * as store from "./db.js";
 import * as xp from "./xp.js";
-import { ask, today, shiftDate } from "./coach.js";
+import { ask, today, shiftDate } from "./optimus.js";
 import { priorityQuests } from "./quests.js";
+import { toolbox, mcpRoute, warmModels } from "./toolbox.js";
+import { QWEN_MODEL } from "./qwen.js";
+import { loadPaperDesk } from "./paperdesk.js";
 
 // Plan constants for the apps (quick foods, splits, targets). Same folder as skills.json.
 const UI_FILE = process.env.UI_FILE || path.join(path.dirname(process.env.SKILLS_FILE || path.resolve("config/skills.json")), "ui.json");
@@ -160,7 +163,8 @@ app.post("/api/xp/ingest", wrap((req, res) => {
 
 app.get("/api/messages", wrap((_req, res) => res.json(store.recentMessages(60))));
 
-app.post("/api/coach", withDing(async (req, res) => {
+// /api/coach is the old name: the phone app installed before the rename still calls it.
+app.post(["/api/optimus", "/api/coach"], withDing(async (req, res) => {
   const text = String(req.body?.text || "").trim();
   if (!text) return void res.status(400).json({ error: "Message is empty." });
   if (text.length > 4000) return void res.status(400).json({ error: "Message is over 4,000 characters." });
@@ -172,12 +176,21 @@ app.post("/api/coach", withDing(async (req, res) => {
   }
 }));
 
+// The toolbox over MCP (find_tool + call_tool), behind the app token like the rest of /api.
+app.post("/api/mcp", mcpRoute(toolbox, () => ({ date: today(), logs: [], writes: 0 })));
+app.all("/api/mcp", (_req, res) => res.status(405).set("Allow", "POST").json({ error: "POST only (stateless MCP)." }));
+
 app.get("/api/export", wrap((_req, res) => {
   res.setHeader("Content-Disposition", `attachment; filename="the-system-${today()}.json"`);
   res.json({ ...store.exportAll(), test_results: store.db.prepare("SELECT * FROM test_results ORDER BY id").all(), attr_points: store.db.prepare("SELECT * FROM attr_points ORDER BY id").all() });
 }));
 
 app.use(express.static(path.join(here, "..", "public"), { maxAge: "1h", index: "index.html" }));
+
+loadPaperDesk(toolbox);
+const warm = () => warmModels(QWEN_MODEL).catch((e) => console.error(`[ollama] warm up: ${e.message}`));
+warm().then(() => toolbox.index()).then(() => console.log(`[toolbox] ${toolbox.list().length} tools indexed`), (e) => console.error(`[toolbox] index: ${e.message}`));
+setInterval(warm, 5 * 60_000).unref();
 
 const catchUp = () => { try { xp.catchUp(); } catch (e) { console.error(`[xp] catch up: ${e.message}`); } };
 catchUp();

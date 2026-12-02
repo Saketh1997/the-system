@@ -10,7 +10,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /**
- * Hands-free dictation for the Coach tab that keeps going through pauses.
+ * Hands-free dictation for the Optimus tab that keeps going through pauses.
  *
  * The old mic opened Google's RecognizerIntent dialog, which ends the moment you pause for breath. This runs
  * SpeechRecognizer inside the app instead: each time the recognizer finishes a stretch of speech (or times out on

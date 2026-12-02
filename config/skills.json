@@ -29,7 +29,7 @@
       "short": "END"
     }
   ],
-  "_tests_note": "Each test maps a result to a base score from 0 to 10 with anchors [[result, score], ...] (straight lines between anchors, clamped at the ends). Scale: 0 = a baby (can't do it at all), 3-4 = weak, 5 = an average untrained adult, 6.5 = trained, 8 = advanced, 9 = elite, 10 = the best humans (world class). auto tests read the log: e1rm = best estimated 1 rep max (Epley, sets of 12 reps or fewer) in the last 60 days divided by the latest body weight; run_longest = longest logged run (mi) in 60 days of at least min_mi (1 mi: shorter runs are warm-ups, not tests); run_pace = best pace (min per mi) of runs of 1 mi or more in 60 days; steps_avg = average steps of the last 14 logged days. Manual tests are entered in the app (Status tab) or told to the coach.",
+  "_tests_note": "Each test maps a result to a base score from 0 to 10 with anchors [[result, score], ...] (straight lines between anchors, clamped at the ends). Scale: 0 = a baby (can't do it at all), 3-4 = weak, 5 = an average untrained adult, 6.5 = trained, 8 = advanced, 9 = elite, 10 = the best humans (world class). auto tests read the log: e1rm = best estimated 1 rep max (Epley, sets of 12 reps or fewer) in the last 60 days divided by the latest body weight; run_longest = longest logged run (mi) in 60 days of at least min_mi (1 mi: shorter runs are warm-ups, not tests); run_pace = best pace (min per mi) of runs of 1 mi or more in 60 days; steps_avg = average steps of the last 14 logged days. Manual tests are entered in the app (Status tab) or told to Optimus.",
   "tests": [
     {
       "key": "bench_ratio",
