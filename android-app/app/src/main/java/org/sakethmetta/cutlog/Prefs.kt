@@ -99,6 +99,23 @@ class Prefs(ctx: Context) {
         get() = app.getBoolean("headset_wake", false)
         set(v) = app.edit().putBoolean("headset_wake", v).apply()
 
+    /** Wake word pauses (battery): at night between these hours, on low battery / Battery Saver, or unless charging. */
+    var wakeNight: Boolean
+        get() = app.getBoolean("wake_night", false)
+        set(v) = app.edit().putBoolean("wake_night", v).apply()
+    var wakeNightFrom: Int
+        get() = app.getInt("wake_night_from", 23)
+        set(v) = app.edit().putInt("wake_night_from", v).apply()
+    var wakeNightTo: Int
+        get() = app.getInt("wake_night_to", 7)
+        set(v) = app.edit().putInt("wake_night_to", v).apply()
+    var wakeLowBattery: Boolean
+        get() = app.getBoolean("wake_low_battery", true)
+        set(v) = app.edit().putBoolean("wake_low_battery", v).apply()
+    var wakeOnlyCharging: Boolean
+        get() = app.getBoolean("wake_only_charging", false)
+        set(v) = app.edit().putBoolean("wake_only_charging", v).apply()
+
     /** Optimus's calendar when he doesn't name one: google, outlook or notion. */
     var calendar: String
         get() = app.getString("calendar", "google") ?: "google"

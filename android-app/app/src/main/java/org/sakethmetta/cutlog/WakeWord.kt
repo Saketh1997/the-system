@@ -18,6 +18,8 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
  * Listens for "Optimus" on the phone, offline, with sherpa-onnx's keyword spotter (zipformer, 3.3M parameters,
  * int8, in assets/kws). One keyword covers "Optimus", "Hey Optimus" and "Optimus, wake up".
  *
+ * Battery: an energy gate runs the model only while there is sound (see start()).
+ *
  * Sensitivity was tuned 2026-12-02 on 400 synthetic clips (10 voices; "optimist" and "octopus" as near misses):
  * the low keyword boost (0.5) is what stops "optimist" from waking it.
  */
@@ -72,24 +74,53 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                 rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE / 5 * 2))
                 if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("microphone busy")
-                val stream = kws.createStream("")
+                // Energy gate: the keyword model only runs while there is sound. A 100 ms loudness check costs almost
+                // nothing; the model costs real CPU. In a quiet room it now runs a few percent of the time.
+                // The last 0.5 s is kept, so the start of "Optimus" is fed in when the gate opens.
                 val buf = ShortArray(RATE / 10) // 100 ms
-                val f = FloatArray(buf.size)
+                val pre = ArrayDeque<FloatArray>()
+                var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+                var floor = 0f
+                var hot = 0
+                var total = 0L; var ran = 0L
                 rec.startRecording()
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) continue
-                    for (i in 0 until n) f[i] = buf[i] / 32768f
-                    stream.acceptWaveform(if (n == f.size) f else f.copyOf(n), RATE)
-                    while (kws.isReady(stream)) {
-                        kws.decode(stream)
-                        if (kws.getResult(stream).keyword.isNotBlank()) {
-                            kws.reset(stream)
-                            if (running) { running = false; main.post(onWake) }
+                    val f = FloatArray(n) { buf[it] / 32768f }
+                    var sum = 0f
+                    for (x in f) sum += x * x
+                    val rms = kotlin.math.sqrt(sum / n)
+                    // Background level: follows quiet quickly, loud slowly (so speech doesn't raise it).
+                    floor = if (floor == 0f) rms else if (rms < floor) floor * 0.8f + rms * 0.2f else floor * 0.998f + rms * 0.002f
+                    total++
+                    if (rms > maxOf(floor * GATE_RATIO, MIN_RMS)) {
+                        if (stream == null) {
+                            stream = kws.createStream("")
+                            for (p in pre) stream.acceptWaveform(p, RATE)
+                            pre.clear()
                         }
+                        hot = HANGOVER
                     }
+                    val s = stream
+                    if (s == null) {
+                        pre.addLast(f); if (pre.size > PREROLL) pre.removeFirst()
+                    } else {
+                        ran++
+                        s.acceptWaveform(f, RATE)
+                        while (kws.isReady(s)) {
+                            kws.decode(s)
+                            if (kws.getResult(s).keyword.isNotBlank()) {
+                                kws.reset(s)
+                                if (running) { running = false; main.post(onWake) }
+                            }
+                        }
+                        if (--hot <= 0) { s.release(); stream = null }
+                    }
+                    if (total % 600 == 0L) duty = ran.toFloat() / total // every minute
                 }
-                stream.release()
+                stream?.release()
+                duty = if (total > 0) ran.toFloat() / total else 0f
             } catch (t: Throwable) {
                 Log.w("WakeWord", "stopped: ${t.message}")
                 running = false
@@ -111,5 +142,14 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
         synchronized(this) { spotter?.release(); spotter = null; level = null }
     }
 
-    companion object { const val RATE = 16000 }
+    companion object {
+        const val RATE = 16000
+        /** Gate opens at this many times the background level (or MIN_RMS, about -54 dBFS), stays open 2 s. */
+        private const val GATE_RATIO = 2.5f
+        private const val MIN_RMS = 0.002f
+        private const val HANGOVER = 20
+        private const val PREROLL = 5
+        /** Share of time the keyword model ran (0..1), for Settings. */
+        @Volatile var duty = 0f
+    }
 }

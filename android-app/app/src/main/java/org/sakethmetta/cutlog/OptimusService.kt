@@ -46,6 +46,8 @@ object OptimusLive {
     var turns by mutableIntStateOf(0)
     var lastDing: JSONObject? = null
     var error by mutableStateOf<String?>(null)
+    /** Why the wake word is paused (battery rules), or null while it listens. */
+    var paused by mutableStateOf<String?>(null)
     val inConversation get() = state == "listening" || state == "thinking" || state == "speaking"
 }
 
@@ -100,14 +102,63 @@ class OptimusService : Service() {
         return START_STICKY
     }
 
-    /** Between conversations: listen for the wake word, or stop when it is off. */
+    /** Between conversations: listen for the wake word, pause it (battery rules), or stop when it is off. */
     private fun idle() {
         if (!prefs.wakeWord) { shutdown(); return }
+        val why = pauseReason()
+        if (why != null) { pauseWake(why); return }
+        OptimusLive.paused = null
         startWake()
     }
 
+    // ---- battery: pause the wake word at night, on low battery or Battery Saver, or when not charging ---------
+    private fun pauseReason(): String? {
+        val p = prefs
+        if (p.wakeNight) {
+            val h = java.time.LocalTime.now().hour
+            val (a, b) = p.wakeNightFrom to p.wakeNightTo
+            if (if (a <= b) h in a until b else h >= a || h < b) return "night hours until ${"%d:00".format(b)}"
+        }
+        val bm = getSystemService(android.os.BatteryManager::class.java)
+        val charging = bm.isCharging
+        if (p.wakeOnlyCharging && !charging) return "not charging"
+        if (p.wakeLowBattery && !charging) {
+            if (getSystemService(PowerManager::class.java).isPowerSaveMode) return "Battery Saver is on"
+            if (bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) in 0..19) return "battery under 20%"
+        }
+        return null
+    }
+
+    private fun pauseWake(why: String) {
+        stopWake()
+        lock?.let { if (it.isHeld) it.release() }; lock = null
+        OptimusLive.state = "wake"
+        OptimusLive.paused = why
+        notifyState()
+        // Re-check at the next full hour (night hours end); power changes re-check at once (receiver below).
+        val next = java.time.ZonedDateTime.now().plusHours(1).withMinute(0).withSecond(5).toInstant().toEpochMilli()
+        runCatching {
+            getSystemService(android.app.AlarmManager::class.java).set(android.app.AlarmManager.RTC_WAKEUP, next, "optimus-recheck", recheck, main)
+        }
+    }
+
+    private val recheck = android.app.AlarmManager.OnAlarmListener { if (!OptimusLive.inConversation) idle() }
+
+    private val power = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { if (!OptimusLive.inConversation && prefs.wakeWord) idle() }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        androidx.core.content.ContextCompat.registerReceiver(this, power, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_LOW); addAction(Intent.ACTION_BATTERY_OKAY)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED); addAction(Intent.ACTION_SCREEN_ON)
+        }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED) // system broadcasts still arrive
+    }
+
     private fun startWake() {
-        if (wake.listening) return
+        if (wake.listening) { OptimusLive.state = "wake"; notifyState(); return }
         if (prefs.headsetMic && prefs.headsetWake && headset.device() != null) {
             wakeHeadset = true
             headset.begin { wake.start(prefs.wakeLevel) }
@@ -223,6 +274,9 @@ class OptimusService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(power) }
+        runCatching { getSystemService(android.app.AlarmManager::class.java).cancel(recheck) }
+        OptimusLive.paused = null
         popup.hide()
         wake.release()
         voice.release()
@@ -268,7 +322,7 @@ class OptimusService : Service() {
             "listening" -> "Listening…"
             "thinking" -> "Thinking…"
             "speaking" -> "Speaking"
-            else -> "Say \"Optimus\" to talk" + if (wakeHeadset) " (headset mic)" else ""
+            else -> OptimusLive.paused?.let { "Paused: $it" } ?: ("Say \"Optimus\" to talk" + if (wakeHeadset) " (headset mic)" else "")
         }
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_star)

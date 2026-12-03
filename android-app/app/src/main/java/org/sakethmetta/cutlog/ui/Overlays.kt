@@ -174,6 +174,28 @@ private fun OptimusVoiceSettings(vm: AppVM) {
         color = Sys.dim, fontSize = 11.sp)
     Spacer(Modifier.height(6.dp))
     SysToggle("Bluetooth headset mic", "In a conversation, hear you through a connected headset. The headset switches to call mode until it ends (mono sound, music pauses).", mic) { mic = it; p.headsetMic = it }
+    Spacer(Modifier.height(6.dp))
+    Text("WAKE WORD BATTERY", style = label, color = Sys.dim)
+    var night by remember { mutableStateOf(p.wakeNight) }
+    var from by remember { mutableStateOf(p.wakeNightFrom) }
+    var to by remember { mutableStateOf(p.wakeNightTo) }
+    var low by remember { mutableStateOf(p.wakeLowBattery) }
+    var charging by remember { mutableStateOf(p.wakeOnlyCharging) }
+    val duty = org.sakethmetta.cutlog.WakeWord.duty
+    Text(if (duty > 0f) "The listening model ran ${"%.0f".format(duty * 100)}% of the time (it only runs while there is sound)."
+        else "The listening model only runs while there is sound.", color = Sys.dim, fontSize = 11.sp)
+    org.sakethmetta.cutlog.OptimusLive.paused?.let { Text("Paused now: $it", color = Sys.dim, fontSize = 11.sp) }
+    SysToggle("Pause at night", "No listening from $from:00 to $to:00", night) { night = it; p.wakeNight = it; restart() }
+    if (night) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(21, 22, 23, 0).forEach { h -> SysChip("from $h:00", selected = from == h) { from = h; p.wakeNightFrom = h; restart() } }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(5, 6, 7, 8, 9).forEach { h -> SysChip("to $h:00", selected = to == h) { to = h; p.wakeNightTo = h; restart() } }
+        }
+    }
+    SysToggle("Pause on low battery", "Under 20% or with Battery Saver on (not while charging)", low) { low = it; p.wakeLowBattery = it; restart() }
+    SysToggle("Only while charging", "Listen for \"Optimus\" only when plugged in; the talk button always works", charging) { charging = it; p.wakeOnlyCharging = it; restart() }
     if (mic) SysToggle("Wake word through the headset", "Hears \"Optimus\" from the headset too, but keeps it in call mode all the time: music stays at call quality and the headset battery drains faster.", wakeHs) { wakeHs = it; p.headsetWake = it; restart() }
 }
 
