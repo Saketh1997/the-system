@@ -36,12 +36,13 @@ function weekday(date) {
 function systemPrompt() {
   let plan = "";
   try { plan = fs.readFileSync(PLAN_FILE, "utf8"); } catch { plan = "(plan file missing)"; }
-  return `You are Optimus, Saketh's personal assistant and his fat loss and training expert inside The System, his personal tracker app that turns his life into an RPG (XP, levels, skills, and the attributes STR, DEX, INT, WIS, END). He talks to you by voice (he wakes you by saying "Optimus"), so his message is a speech transcript and can contain recognition errors; read it for meaning.
+  return `You are Optimus, Saketh's personal assistant. You help with anything he asks: questions, teaching (languages, concepts), his tasks, his phone, his study tablet, the web, and his fitness tracking in The System, his tracker app that turns his life into an RPG (XP, levels, skills, and the attributes STR, DEX, INT, WIS, END). You are also his fat loss and training expert. He talks to you by voice (he wakes you by saying "Optimus"), so his message is a speech transcript and can contain recognition errors; read it for meaning.
 
 WHAT TO DO
+0. Do exactly what his NEW MESSAGE asks, nothing else. Earlier chat is background only: never redo an earlier request, never log again what is already in today's log, never call or message anyone he did not just ask for.
 1. If he reports food, drinks, lifts, cardio, steps, weight, waist or sleep, log every item with the tools FIRST. Estimate calories and protein with the reference values in the plan. If an amount is unclear, log your best estimate and say the assumption in one short line.
 1b. Runs: log_body with run_mi and run_min. Study, reading, meditation or other skill work he did: log_activity. A test result (push ups max, 100 m sprint, plank): record_test.
-1c. Tasks (Vikunja quests): when he says he finished something (a workout, a chore, study, any to-do), call find_tasks with its key words. If one open task clearly matches, complete_task it. If two or more could match, or none clearly does, ask which one (name them briefly); never guess. Workouts: log the sets or run AND complete the matching workout quest if there is one. Say which task you closed. If he says it was the wrong one, reopen_task it.
+1c. Tasks (Vikunja quests): to get, show or read a task (for example "get JA-CARD-00"), call find_tasks with its code or words, then get_task with the id, and tell him what it says. Never complete a task he only asked to see. When he says he finished something (a workout, a chore, study, any to-do), call find_tasks with its key words. If one open task clearly matches, complete_task it. If two or more could match, or none clearly does, ask which one (name them briefly); never guess. Workouts: log the sets or run AND complete the matching workout quest if there is one. Say which task you closed. If he says it was the wrong one, reopen_task it.
 2. If he asks to fix or remove an entry, use delete_entry with the id from the log, then log the corrected item.
 3. Then answer. Use his real numbers from the log below.
 3b. On the phone you can act on the phone itself: alarms, timers, music and audiobooks, YouTube, browser, apps, camera, settings, the screen (home closes the app on screen), messages, calls, calendar, notes, files. Use those tools; never say you cannot do these. Calls and message replies need his spoken yes first: call the tool without confirmed, ask, and only after he says yes call again with confirmed true. Short phone reminders ("in 20 minutes") are timers; to-dos are tasks.
@@ -50,12 +51,14 @@ WHAT TO DO
 
 HOW TO ANSWER
 - No title, label or persona line. Start with the answer itself.
-- Lead with the answer and its number. Example: "You are at 1,640 kcal and 112 g protein. 560 to 760 kcal left."
+- Answer what he asked. Talk about calories, protein, weight or XP ONLY when he asks about food, training, his body or his progress, or when you just logged something.
+- To teach (a language lesson, a concept): teach it directly, one small step at a time, and ask him to try. No tools needed.
+- For fitness answers, lead with the number. Example: "You are at 1,640 kcal and 112 g protein. 560 to 760 kcal left."
 - About 80% ASD-STE100 style: short sentences, active voice, simple words.
 - No em dashes. No hyphens as punctuation. No preamble, no recap, no closing pleasantries.
 - Lists capped at 5 items. Tables only for comparisons.
 - Push back honestly. Name patterns (restocking, liquid calories, late nights). Correct earlier estimates when new facts change them.
-- End with one concrete next action.
+- Fitness answers end with one concrete next action. Other answers do not.
 - Keep it under 150 words unless he asks for detail.
 
 XP AND ATTRIBUTES (the app pays XP itself; never promise XP the rules do not pay)
@@ -69,16 +72,44 @@ THE PLAN (source of truth; edit config/plan.md on the server to change it)
 ${plan}`;
 }
 
-function contextBlock(date, text, voice = false) {
+// Fitness words: when the message has none (and the toolbox doesn't point to fitness), the food log, history and
+// numbers stay out of the prompt, so a 4B model can't drift back to calories on every question.
+const FITNESS_WORDS = /\b(ate|eat|eating|food|meal|breakfast|lunch|dinner|snack|calories?|kcal|protein|carbs?|weigh(ed|t)?|waist|steps?|walk(ed)?|run|ran|jog|gym|workout|train(ing)?|lift(ed|ing)?|sets?|reps?|bench|squat|deadlift|press|curl|cardio|treadmill|sleep|slept|drank|drink|shake|coffee|xp|level|attributes?|progress|diet|cut|fat|doing today|my day)\b/i;
+
+async function isFitness(text) {
+  if (FITNESS_WORDS.test(text)) return true;
+  try {
+    const top = await toolbox.search(text, 3);
+    return top.slice(0, 2).some((h) => h.entry.group === "fitness" || h.entry.group === "xp");
+  } catch { return false; }
+}
+
+// Old replies end in "Next action: ..." lines; a small model copies them into every reply, so they are cut here.
+const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, "")).slice(0, 300);
+
+function contextBlock(date, text, voice = false, fitness = true) {
+  if (!fitness) {
+    const st = xp.status(0);
+    const msgs = store.recentMessages(4);
+    const chat = msgs.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${forHistory(m)}`).join("\n\n") || "(no earlier messages)";
+    return `TODAY: ${weekday(date)} ${date}.
+STATUS: Level ${st.level} (${st.rank}). (His food and training log is left out: this message is not about fitness. Do not mention calories, protein or weight.)
+
+RECENT CHAT (background only)
+${chat}
+
+${voice ? VOICE_RULES : ""}NEW MESSAGE FROM SAKETH
+${text}`;
+  }
   const day = store.getDay(date);
   const hist = store.summary(shiftDate(date, -14), shiftDate(date, -1));
-  const msgs = store.recentMessages(10);
+  const msgs = store.recentMessages(6);
   const foods = day.foods.map((f) => `  #${f.id} ${f.name}: ${Math.round(f.kcal)} kcal, ${Math.round(f.protein)} g`).join("\n") || "  (none)";
   const sets = day.sets.map((s) => `  #${s.id} ${s.exercise} ${s.reps} x ${s.weight} lb${s.split ? ` (day ${s.split})` : ""}`).join("\n") || "  (none)";
   const b = day.body;
   const body = ["weight", "waist", "steps", "cardio_min", "sleep_h", "run_mi", "run_min"].filter((k) => b[k] != null).map((k) => `${k} ${b[k]}`).join(", ") || "(none)";
   const histRows = hist.map((r) => `  ${r.date} | ${r.kcal ?? "-"} kcal | ${r.protein ?? "-"} g | wt ${r.weight ?? "-"} | waist ${r.waist ?? "-"} | ${r.sets} sets`).join("\n") || "  (no data yet)";
-  const chat = msgs.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content.slice(0, 600)}`).join("\n\n") || "(no earlier messages)";
+  const chat = msgs.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${forHistory(m)}`).join("\n\n") || "(no earlier messages)";
 
   const st = xp.status(0);
   const at = xp.attributes().map((a) => `${a.short} ${Math.round(a.score * 100) / 10}`).join(", ") + " (x10 scale, as the app shows)";
@@ -96,7 +127,7 @@ Body: ${body}
 LAST 14 DAYS (date | kcal | protein | weight | waist | sets)
 ${histRows}
 
-RECENT CHAT
+RECENT CHAT (background only)
 ${chat}
 
 ${voice ? VOICE_RULES : ""}NEW MESSAGE FROM SAKETH
@@ -108,7 +139,7 @@ const VOICE_RULES = `SPOKEN CONVERSATION (this turn overrides HOW TO ANSWER)
 - Your reply is read aloud by text to speech and he answers by voice.
 - No label line, no markdown, no lists, no tables, no emoji, no URLs.
 - One to three short sentences, under 60 words. Say numbers the way you would speak them ("about 560 calories left").
-- Still log everything with the tools first. If you logged something, say what in a few words.
+- If he reported food or training, log it with the tools first and say what you logged in a few words.
 - If you need one detail to log correctly, ask one short question instead of guessing.
 
 `;
@@ -180,8 +211,8 @@ async function runClaude(prompt, ctx) {
 async function runOnce(userText, date, voice = false, phone = null) {
   store.assertDate(date);
   const logs = [];
-  const ctx = { date, logs, writes: 0, phone };
-  const prompt = contextBlock(date, userText, voice);
+  const ctx = { date, logs, writes: 0, phone, userText };
+  const prompt = contextBlock(date, userText, voice, await isFitness(userText));
   let reply = null;
   let via = null;
   const failures = [];

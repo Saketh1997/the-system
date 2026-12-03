@@ -5,7 +5,7 @@
 import { z } from "zod";
 import * as store from "./db.js";
 import * as xp from "./xp.js";
-import { findTasks, setTaskDone, createTask } from "./quests.js";
+import { findTasks, setTaskDone, createTask, getTask } from "./quests.js";
 import { webSearch, webFetch } from "./web.js";
 import { remember, recall, forget } from "./memory.js";
 import { askClaude, startBuild, jobStatus } from "./claude.js";
@@ -23,6 +23,9 @@ const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const dateArg = ymd.optional().describe("YYYY-MM-DD. Omit for today.");
 const day = (a, ctx) => a.date || ctx.date || today();
 const log = (ctx, line) => ctx.logs?.push(line);
+// Words that mean he finished something (complete_task's guard: "get me task X" must never complete it).
+export const DONE_WORDS = /\b(done|finish(ed)?|complete(d)?|did|i've|ive|mark(ed)?|close|closed|tick(ed)?|check(ed)? off|cross(ed)? off|wrapped up)\b/i;
+const AGAIN_WORDS = /\b(another|again|second|more|extra|also|too|repeat)\b/i;
 
 const TOOLS = [
   // ------------------------------------------------------------------ fitness log
@@ -37,7 +40,13 @@ const TOOLS = [
       date: dateArg,
     },
     run: (a, ctx) => {
-      const id = store.addFood(day(a, ctx), { name: a.name, kcal: a.kcal, protein: a.protein_g }, "optimus");
+      // A small model sometimes re-logs foods it sees in today's log: refuse an exact repeat unless he said "another".
+      const dup = store.getDay(day(a, ctx)).foods.find((f) => Math.round(f.kcal) === Math.round(a.kcal) && Math.round(f.protein) === Math.round(a.protein_g));
+      if (dup && !(typeof ctx.userText === "string" && AGAIN_WORDS.test(ctx.userText)) && !ctx.logged?.has(dup.id)) {
+        throw new Error(`Already logged as #${dup.id} (${dup.name}). Not logged again. Only log foods he reports in THIS message.`);
+      }
+      const id = store.addFood(day(a, ctx), { name: a.name.replace(/^#?\d+\s+/, ""), kcal: a.kcal, protein: a.protein_g }, "optimus");
+      (ctx.logged ||= new Set()).add(id);
       log(ctx, `Food: ${a.name}, ${Math.round(a.kcal)} kcal, ${Math.round(a.protein_g)} g protein`);
       return `Logged food id ${id}.`;
     },
@@ -58,9 +67,11 @@ const TOOLS = [
     },
     run: (a, ctx) => {
       const map = { weight_lb: "weight", waist_in: "waist", steps: "steps", cardio_min: "cardio_min", sleep_h: "sleep_h", run_mi: "run_mi", run_min: "run_min" };
+      // Zeros are never real readings (a small model fills "waist 0"); values equal to today's are not news.
+      const cur = store.getDay(day(a, ctx)).body || {};
       const f = {};
-      for (const [k, col] of Object.entries(map)) if (a[k] != null) f[col] = a[k];
-      if (!Object.keys(f).length) throw new Error("No numbers given.");
+      for (const [k, col] of Object.entries(map)) if (a[k] != null && a[k] > 0 && a[k] !== cur[col]) f[col] = a[k];
+      if (!Object.keys(f).length) throw new Error("Nothing new to log: only log numbers he gives in THIS message.");
       store.setBody(day(a, ctx), f);
       log(ctx, "Body: " + Object.entries(f).map(([k, v]) => `${k} ${v}`).join(", "));
       return "Saved.";
@@ -159,16 +170,24 @@ const TOOLS = [
   // ------------------------------------------------------------------ tasks (Vikunja quests) and reminders
   {
     name: "find_tasks", group: "tasks", core: true,
-    description: "Search his open Vikunja tasks (quests) by words from the title or project, best match first. Empty query lists what is due soonest. Use before complete_task to get the task id.",
+    description: "Search his open Vikunja tasks (quests) by words from the title, code (like JA-CARD-00) or project, best match first. Empty query lists what is due soonest. To show or read a task use get_task with the id; to finish one use complete_task.",
     examples: ["what's on my list", "what tasks are due", "find my laundry task", "what should I do next"],
     params: { query: z.string().optional(), limit: z.number().int().min(1).max(20).optional() },
     run: (a) => findTasks(a.query || "", a.limit || 8),
   },
   {
+    name: "get_task", group: "tasks", core: true, needs: ["find_tasks"],
+    description: "Show one Vikunja task with its full description (id from find_tasks). Use when he asks to get, show, open or read a task. This never changes the task.",
+    examples: ["get me the task JA-CARD-00", "show me the laundry task", "what does the KO-CARD-01 task say", "open my resume task"],
+    params: { id: z.number().int() },
+    run: (a) => getTask(a.id),
+  },
+  {
     name: "complete_task", group: "tasks", core: true, write: true, needs: ["find_tasks"],
-    description: "Mark a Vikunja task done (id from find_tasks). Its quest XP arrives within a minute. Repeating tasks reopen with the next due date.",
+    description: "Mark a Vikunja task done (id from find_tasks) ONLY when he says he finished it. Its quest XP arrives within a minute. Repeating tasks reopen with the next due date. Never use it to show or get a task: that is get_task.",
     examples: ["I finished the laundry", "done with my workout", "mark the report done", "I did my reading"],
     params: { id: z.number().int() },
+    intent: (t) => DONE_WORDS.test(t),
     run: async (a, ctx) => {
       const r = await setTaskDone(a.id, true);
       log(ctx, `Quest done: ${r.title}${r.note ? ` (${r.note})` : ""}`);

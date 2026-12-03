@@ -84,7 +84,9 @@ export class Toolbox {
     this.indexing = null;
   }
 
-  /** entry: { name, group, description, examples[], needs[], core, write, params (zod shape) | jsonSchema, run(args, ctx) } */
+  /** entry: { name, group, description, examples[], needs[], core, write, params (zod shape) | jsonSchema, run(args, ctx),
+   *           intent(userText, args) -> true when his message really asks for this (guards writes a small model
+   *           might call by mistake; skipped when there is no user text, e.g. MCP) } */
   add(entry) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(entry.name)) throw new Error(`Bad tool name "${entry.name}".`);
     if (typeof entry.run !== "function") throw new Error(`Tool ${entry.name} has no run().`);
@@ -184,6 +186,9 @@ export class Toolbox {
         return { ok: false, text: `Bad arguments for ${name}: ${why}` };
       }
       input = p.data;
+    }
+    if (e.intent && typeof ctx.userText === "string" && !e.intent(ctx.userText, input)) {
+      return { ok: false, text: `${name} refused: his message did not ask for this. Do not call ${name} unless he asks. Answer what he actually said.` };
     }
     try {
       const out = await e.run(input, ctx);

@@ -115,6 +115,15 @@ export async function findTasks(query = "", limit = 10) {
   return hits.slice(0, limit).map((h) => ({ ...h.t, match: Math.round(h.score * 100) / 100 }));
 }
 
+/** One task with its description (HTML stripped), by Vikunja id. */
+export async function getTask(id) {
+  const t = await req("GET", `/tasks/${Number(id)}`);
+  const text = String(t.description || "").replace(/<br\s*\/?>|<\/(p|li|h\d|div)>/gi, "\n").replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+    .replace(/\n{3,}/g, "\n\n").trim();
+  return { ...brief(t), description: text.slice(0, 4000) || "(no description)" };
+}
+
 /** Marks a task done (or open again with done = false). Vikunja needs the whole task in the update. */
 export async function setTaskDone(id, done = true) {
   const cur = await req("GET", `/tasks/${Number(id)}`);

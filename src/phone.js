@@ -143,6 +143,11 @@ const isoTime = z.string().describe("YYYY-MM-DDTHH:MM (local time) or YYYY-MM-DD
 
 // ------------------------------------------------------------------ the tools
 const P = { group: "phone", phone: true };
+// Guards (toolbox intent): these must come from his own words; a confirmed=true retry is his "yes" turn.
+const said = (re) => (t, a) => a?.confirmed === true || re.test(t);
+const CALL_WORDS = /\b(call|phone|ring|dial)\b/i;
+const MSG_WORDS = /\b(messages?|texts?|sms|whats ?app|telegram|signal|chats?|inbox|read|reply|replies|unread)\b/i;
+const REPLY_WORDS = /\b(reply|respond|text|tell|send|say|write back|answer|message)\b/i;
 export const PHONE_TOOLS = [
   {
     ...P, name: "set_alarm", write: true,
@@ -219,6 +224,7 @@ export const PHONE_TOOLS = [
     description: "Read Saketh's recent messages on the phone (SMS, WhatsApp, Telegram, any chat app notifications). from: only one person.",
     examples: ["read my messages", "any new texts", "what did Mom send", "read my WhatsApp messages"],
     params: { from: z.string().optional(), app: z.string().optional(), limit: z.number().int().optional() },
+    intent: said(MSG_WORDS),
     run: viaPhone("read_messages"),
   },
   {
@@ -226,6 +232,7 @@ export const PHONE_TOOLS = [
     description: "Reply to a message on the phone. Needs Saketh's spoken yes: call it first WITHOUT confirmed, read back who and what, and ask. Only after he says yes in his next message call again with confirmed true.",
     examples: ["reply to Mom saying I'll be late", "text back ok", "tell Rahul I'm on my way"],
     params: { to: z.string(), text: z.string(), confirmed: z.boolean().optional() },
+    intent: said(REPLY_WORDS),
     run: viaPhone("reply_message"),
   },
   {
@@ -233,6 +240,7 @@ export const PHONE_TOOLS = [
     description: "Phone call a contact or number. Needs Saketh's spoken yes: call it first WITHOUT confirmed, say who and which number, and ask. Only after he says yes in his next message call again with confirmed true.",
     examples: ["call Mom", "phone Rahul", "call 555 123 4567", "ring dad's mobile"],
     params: { who: z.string().describe("Contact name or phone number"), confirmed: z.boolean().optional() },
+    intent: said(CALL_WORDS),
     run: viaPhone("call_contact"),
   },
   {
