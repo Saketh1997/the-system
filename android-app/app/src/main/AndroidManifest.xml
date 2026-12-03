@@ -130,6 +130,18 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/optimus_accessibility" />
         </service>
 
+        <!-- Quick Settings tile: tap to talk to Optimus (works over music) -->
+        <service
+            android:name=".OptimusTile"
+            android:label="Optimus"
+            android:icon="@drawable/ic_star"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <receiver android:name=".SystemWidgetReceiver" android:exported="true" android:label="The System">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

@@ -34,6 +34,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     private var spotter: KeywordSpotter? = null
     private var level: Level? = null
     @Volatile private var running = false
+    @Volatile private var wanted = false
     private var thread: Thread? = null
 
     val listening get() = running
@@ -65,14 +66,22 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     @SuppressLint("MissingPermission")
     fun start(l: Level) {
         if (running) return
+        wanted = true
         running = true
         thread = Thread {
             var rec: AudioRecord? = null
+            var restart = false
             try {
-                val kws = synchronized(this) { spotter(l) }
+                // While music or a video plays, record as a voice call: most phones only run echo cancellation (which
+                // removes the phone's own sound) for that source. And listen one level more sensitively.
+                val am = ctx.getSystemService(android.media.AudioManager::class.java)
+                val music = am.isMusicActive
+                val level = if (music) Level.entries.getOrElse(l.ordinal + 1) { l } else l
+                musicMode = music
+                val kws = synchronized(this) { spotter(level) }
                 val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE / 5 * 2))
+                rec = AudioRecord(if (music) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE / 5 * 2))
                 if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("microphone busy")
                 // Energy gate: the keyword model only runs while there is sound. A 100 ms loudness check costs almost
                 // nothing; the model costs real CPU. In a quiet room it now runs a few percent of the time.
@@ -126,6 +135,8 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                         if (--hot <= 0) { s.release(); stream = null }
                     }
                     if (total % 600 == 0L) duty = ran.toFloat() / total // every minute
+                    // Music started or stopped: reopen the mic with the matching source and level.
+                    if (total % 20 == 0L && am.isMusicActive != music) { restart = true; break }
                 }
                 stream?.release()
                 aec?.release(); ns?.release()
@@ -136,11 +147,14 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
             } finally {
                 rec?.let { runCatching { it.stop() }; it.release() }
             }
+            // Restart only if nobody stopped listening meanwhile (stop() clears wanted).
+            if (restart && running) { running = false; main.post { if (wanted && !running) start(l) } }
         }.apply { name = "wake-word"; start() }
     }
 
     /** Stops and waits until the microphone is free again (so the speech recognizer can take it). */
     fun stop() {
+        wanted = false
         running = false
         thread?.let { if (it !== Thread.currentThread()) runCatching { it.join(1500) } }
         thread = null
@@ -160,6 +174,8 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
         private const val SUSTAINED = 0.005f
         private const val HANGOVER = 20
         private const val PREROLL = 5
+        /** True while listening in music mode (voice-call source, more sensitive). */
+        @Volatile var musicMode = false
         /** Share of time the keyword model ran (0..1), for Settings. */
         @Volatile var duty = 0f
     }
