@@ -9,7 +9,9 @@ import * as store from "./db.js";
 import * as xp from "./xp.js";
 import { toolbox, OLLAMA_URL } from "./toolbox.js";
 import { CLAUDE_TOOLS } from "./tools.js";
-import { runQwen, extractJson } from "./qwen.js";
+import { runQwen, extractJson, QWEN_MODEL } from "./qwen.js";
+// Shown under replies: which local model answered.
+const LOCAL_LABEL = `${/qwen3\.5/.test(QWEN_MODEL) ? "Qwen 3.5 4B" : "Qwen 4B"} (local)`;
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
 import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, lastTaskId } from "./sessions.js";
@@ -327,12 +329,12 @@ async function runOnce(userText, date, voice = false, phone = null) {
   if (phone && BACKEND === "qwen" && NOTE_INTENT.test(userText) && offerable(toolbox.get("take_note"), ctx)) {
     const saved = await saveNote(userText, history, ctx).catch((e) => { console.error(`[optimus] note shortcut: ${e.message}`); return null; });
     if (saved) {
-      logs.push("Qwen 4B (local)");
+      logs.push(LOCAL_LABEL);
       store.addMessage("user", userText);
       store.addMessage("assistant", saved, logs);
       addTurn(session.id, "user", userText);
       addTurn(session.id, "assistant", saved);
-      return { reply: saved, logs, via: "Qwen 4B (local)" };
+      return { reply: saved, logs, via: LOCAL_LABEL };
     }
   }
   const prompt = contextBlock(date, userText, voice, await isFitness(userText));
@@ -345,7 +347,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
       reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson });
-      via = "Qwen 4B (local)";
+      via = LOCAL_LABEL;
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
       console.error(`[optimus] qwen failed (${ctx.writes} writes): ${failures.at(-1)}`);

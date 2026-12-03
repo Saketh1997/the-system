@@ -2,7 +2,7 @@
 # (30881 while the old cutlog Service still holds 30880, then 30880 after the cutover).
 # Secrets: cutlog-secrets (CLAUDE_CODE_OAUTH_TOKEN, APP_TOKEN seed; shared with Chip) and the-system-secrets
 # (INGEST_TOKEN for Chip, PAPERDESK_MCP_TOKEN for Optimus's Paper Desk tools).
-# Optimus's brain is Ollama on machinegun's host (qwen3-4b-instruct-32k: Qwen3 4B Instruct 2507, no hidden reasoning; + nomic-embed-text), reached through ollama-bridge below.
+# Optimus's brain is Ollama on machinegun's host (qwen3.5-4b-32k: Qwen 3.5 4B, num_ctx 32768, thinking off per request; was qwen3-4b-instruct-32k until 2026-12-03; + nomic-embed-text), reached through ollama-bridge below.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -62,7 +62,7 @@ spec:
               valueFrom: { secretKeyRef: { name: quest-agent, key: VIKUNJA_TOKEN, optional: true } }
             # Optimus: local model first, Claude as the fallback (OPTIMUS_BACKEND=claude to skip the local model).
             - { name: OLLAMA_URL, value: "http://10.42.1.1:11434" }   # ollama-bridge on machinegun's cni0 address
-            - { name: OPTIMUS_MODEL, value: qwen3-4b-instruct-32k }
+            - { name: OPTIMUS_MODEL, value: qwen3.5-4b-32k }
             - { name: PAPERDESK_MCP_URL, value: "http://paper-desk-mcp.tools.svc.cluster.local:8000/mcp" }
             # ask_claude build jobs write here (huntersmachinegun:~/projects/claude-builds), nowhere else.
             - { name: BUILDS_DIR, value: /builds }

@@ -4,7 +4,7 @@
 import { OLLAMA_URL } from "./toolbox.js";
 import { offerable } from "./phone.js";
 
-export const QWEN_MODEL = process.env.OPTIMUS_MODEL || "qwen3-4b-instruct-32k";
+export const QWEN_MODEL = process.env.OPTIMUS_MODEL || "qwen3.5-4b-32k";
 const MAX_ROUNDS = Number(process.env.OPTIMUS_MAX_ROUNDS || 8);
 const TOP_K = Number(process.env.TOOL_TOP_K || 4);
 const THINK = process.env.OPTIMUS_THINK === "1";
