@@ -24,3 +24,7 @@ test("a claimed action with no tool call is retried", () => {
 test("a tool-results block the model writes itself is cut from the reply", () => {
   assert.equal(finalText("Here it is.\n[Tool results this turn, for follow ups: get_task: {...}]"), "Here it is.");
 });
+
+test("a promise without a tool call is retried", () => {
+  assert.match(checkReply("The card mentioned is JA-F1-U1-L1. I will get its details for you.", { calls: [] }, []), /will do it/);
+});

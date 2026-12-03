@@ -66,6 +66,8 @@ export function failureContent(name, text) {
 
 // A reply that says something was done ("Task saved", "Alarm set") when no tool succeeded this turn.
 const CLAIM = /\b(saved|created|added|logged|sent|marked|completed|scheduled|deleted|removed|booked|opened|started|set (an?|the|your)|i('ve| have) (set|saved|made|added))\b/i;
+// "I will get its details for you": a promise instead of the tool call.
+const PROMISE = /\bi('ll| will| am going to| can now)\s+(get|fetch|look|check|save|set|find|open|add|create|send|call|play|search|read)\b/i;
 const wordSet = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2));
 export function similar(a, b) {
   const x = wordSet(a), y = wordSet(b);
@@ -79,6 +81,9 @@ export function checkReply(reply, ctx, history) {
   const last = [...history].reverse().find((m) => m.role === "assistant")?.content || "";
   if (!did && last && similar(reply, last) >= 0.8) {
     return "You repeated your previous answer word for word. He asked something new. Do what his last message asks now: call the right tool (get_task, take_note, find_tool...) or answer it directly. If you cannot, say so plainly.";
+  }
+  if (!did && PROMISE.test(reply)) {
+    return "You said you will do it, but you called no tool. Call the tool now in this turn, then answer with the result.";
   }
   if (!did && CLAIM.test(reply)) {
     return "You called no tool this turn, so nothing was saved, set, created or sent. If he asked you to do something, call the tool now. If you were only repeating an earlier fact, say it again without claiming a new action.";
@@ -116,7 +121,9 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
     if (!calls.length) {
       const reply = finalText(msg.content);
       if (!reply) throw new Error("empty reply");
-      const why = nudged ? null : checkReply(reply, ctx, history);
+      const why = checkReply(reply, ctx, history);
+      // Still wrong after the retry: give up on the local model for this turn (Claude takes it if nothing was written).
+      if (why && nudged) throw new Error(`unreliable reply after retry (${why.slice(0, 50)})`);
       if (why && round < MAX_ROUNDS - 1) {
         // One retry with the reason; the second answer stands.
         nudged = true;
