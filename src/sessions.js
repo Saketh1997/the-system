@@ -14,7 +14,9 @@ const DATA_DIR = process.env.DATA_DIR || path.resolve("data");
 const DIR = path.join(DATA_DIR, "conversations");
 const IDLE_MS = Number(process.env.SESSION_IDLE_MIN || 15) * 60_000;
 const TZ = process.env.TZ || "America/New_York";
-const MAX_HISTORY_TURNS = Number(process.env.SESSION_HISTORY_TURNS || 12);
+// The whole session goes to the model, up to this many characters (~3.5 per token: about 11k of Qwen's 32k
+// tokens, leaving room for the ~5k prompt, tool results and the reply). Only a very long session is cut, oldest first.
+const MAX_HISTORY_CHARS = Number(process.env.SESSION_HISTORY_CHARS || 40000);
 
 fs.mkdirSync(DIR, { recursive: true });
 db.exec(`
@@ -74,10 +76,20 @@ export function sessionFor(text, now = new Date()) {
   return { session, fresh: !cur, onlyReset: asked && rest.split(" ").filter(Boolean).length < 2 };
 }
 
-/** Earlier turns of this session, oldest first, as chat messages for the model. */
-export function sessionHistory(sessionId, limit = MAX_HISTORY_TURNS) {
-  return db.prepare("SELECT role, content FROM session_turns WHERE session_id = ? ORDER BY id DESC LIMIT ?").all(sessionId, limit)
-    .reverse().map((t) => ({ role: t.role, content: clip(t.content, 1200) }));
+/**
+ * The whole session so far, oldest first, as chat messages for the model. Past maxChars the oldest turns are
+ * dropped and a note says so (read_conversation has the full text).
+ */
+export function sessionHistory(sessionId, maxChars = MAX_HISTORY_CHARS) {
+  const all = db.prepare("SELECT role, content FROM session_turns WHERE session_id = ? ORDER BY id").all(sessionId)
+    .map((t) => ({ role: t.role, content: clip(t.content, 4000) }));
+  let used = 0, from = all.length;
+  while (from > 0 && used + all[from - 1].content.length <= maxChars) used += all[--from].content.length;
+  if (from < all.length && all[from].role === "assistant") from++; // start on his message
+  const kept = all.slice(from);
+  if (from > 0) kept.unshift({ role: "user", content: `(The first ${from} messages of this conversation are cut for length. read_conversation with id ${sessionId} has them.)` },
+    { role: "assistant", content: "Understood." });
+  return kept;
 }
 
 /** Appends one turn to the session's text file and to SQLite. role: user | assistant. */

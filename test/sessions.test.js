@@ -37,3 +37,16 @@ test("conversations are text files and can be searched and read", () => {
   assert.ok(fs.readdirSync(path.join(dir, "conversations")).some((f) => f.endsWith(".txt")));
   assert.ok(S.listSessions({ days: 3650 }).length >= 1);
 });
+
+test("the whole session goes to the model; only a very long one is cut, with a note", () => {
+  const { session } = S.sessionFor("start over", new Date("2026-12-03T10:00:00Z"));
+  for (let i = 0; i < 40; i++) {
+    S.addTurn(session.id, "user", `question ${i}`, new Date("2026-12-03T10:01:00Z"));
+    S.addTurn(session.id, "assistant", `answer ${i}`, new Date("2026-12-03T10:01:00Z"));
+  }
+  assert.equal(S.sessionHistory(session.id).length, 80);
+  const cut = S.sessionHistory(session.id, 100);
+  assert.match(cut[0].content, /cut for length/);
+  assert.equal(cut[2].role, "user");
+  assert.equal(cut.at(-1).content, "answer 39");
+});

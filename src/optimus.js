@@ -101,7 +101,7 @@ export function turnsFor(sessionId, text) {
 }
 
 // Old replies end in "Next action: ..." lines; a small model copies them into every reply, so they are cut here.
-const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, "")).slice(0, 1200);
+const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, ""));
 
 function contextBlock(date, text, voice = false, fitness = true) {
   if (!fitness) {
