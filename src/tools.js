@@ -179,15 +179,12 @@ const TOOLS = [
     name: "get_task", group: "tasks", core: true,
     description: "Show one Vikunja task with its full description. Pass query: its code (like JA-CARD-00) or words from its title. Use when he asks to get, show, open or read a task. This never changes the task.",
     examples: ["get me the task JA-CARD-00", "show me the laundry task", "what does the KO-CARD-01 task say", "open my resume task"],
-    params: { query: z.string().optional().describe("Task code or title words"), id: z.number().int().optional().describe("Only an id that find_tasks returned") },
+    params: { query: z.string().describe("Task code (like JA-CARD-00) or words from its title") },
     run: async (a) => {
-      if (a.query) {
-        const hit = (await findTasks(a.query, 1))[0];
-        if (!hit) throw new Error(`No open task matches "${a.query}".`);
-        return getTask(hit.id);
-      }
-      if (a.id == null) throw new Error("Pass query with the task's code or title words.");
-      return getTask(a.id);
+      // Search only: a small model guesses ids, and a wrong id reads like a real error ("task is in the trash").
+      const hit = /^\d+$/.test(a.query.trim()) ? { id: Number(a.query) } : (await findTasks(a.query, 1))[0];
+      if (!hit) throw new Error(`No open task matches "${a.query}".`);
+      return getTask(hit.id);
     },
   },
   {
