@@ -282,7 +282,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     } finally {
       clearTimeout(timer);
     }
-    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.ok === false ? "!" : "")).join(",") || "nothing"}${ctx.nudged ? `; retried: ${ctx.nudged}` : ""}`);
+    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.args ? c.args : "") + (c.ok === false ? "!" : "")).join(",") || "nothing"}${ctx.nudged ? `; retried: ${ctx.nudged}` : ""}`);
   }
   // Claude only when nothing was written yet, so a half-done local turn is never logged twice.
   if (!reply && ctx.writes === 0) {

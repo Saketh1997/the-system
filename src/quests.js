@@ -98,6 +98,8 @@ export async function findTasks(query = "", limit = 10) {
   // Dormant campaigns are searched too (their tasks can still be finished), ranked a little below active ones.
   const active = projects.filter((p) => p.id > 0 && !p.is_archived);
   const q = words(query);
+  // A spoken task code ("JA card 00", "ja-card-00") matches the code before " · " in the title exactly: rank it first.
+  const compact = String(query).toLowerCase().replace(/[^a-z0-9]+/g, "");
   const hits = [];
   for (const p of active) {
     for (const t of await getAll(`/projects/${p.id}/tasks`)) {
@@ -105,7 +107,9 @@ export async function findTasks(query = "", limit = 10) {
       const labels = (t.labels || []).map((l) => l.title);
       if (labels.includes("hidden")) continue;
       const tw = new Set(words(`${t.title} ${p.title}`));
-      const score = (q.length ? q.filter((w) => tw.has(w) || [...tw].some((x) => x.startsWith(w) || w.startsWith(x) && x.length > 3)).length / q.length : 1)
+      const code = String(t.title).split("·")[0].toLowerCase().replace(/[^a-z0-9]+/g, "");
+      const exact = code.length >= 4 && compact.includes(code) ? 1 : 0;
+      const score = exact + (q.length ? q.filter((w) => tw.has(w) || [...tw].some((x) => x.startsWith(w) || w.startsWith(x) && x.length > 3)).length / q.length : 1)
         * (underDormant(p) ? 0.9 : 1);
       if (score > 0) hits.push({ score, t: { ...brief(t, p.title), ...(underDormant(p) ? { dormant: true } : {}) } });
     }

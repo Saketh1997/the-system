@@ -163,7 +163,7 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
           : await box.call(name, args, ctx);
         if (box.has(name)) add(name);
         content = r.ok ? r.text : failureContent(name, r.text);
-        ctx.calls.push({ name, ok: r.ok });
+        ctx.calls.push({ name, ok: r.ok, args: JSON.stringify(args).slice(0, 80) });
         // Kept with this turn in the session, so follow ups ("save it", "the card it mentions") have the facts.
         ctx.toolNotes.push(`${name}${r.ok ? "" : " FAILED"}: ${String(r.text).slice(0, 1500)}`);
       }
