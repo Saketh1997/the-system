@@ -179,7 +179,27 @@ class OptimusService : Service() {
         beginConversation(chime = true)
     }
 
+    // ---- music: paused while Optimus listens and talks (like Google Assistant), back on when the conversation ends
+    private var focus: android.media.AudioFocusRequest? = null
+
+    private fun holdAudio() {
+        if (focus != null) return
+        val am = getSystemService(AudioManager::class.java)
+        val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener { }
+            .build()
+        if (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+    }
+
+    private fun releaseAudio() {
+        focus?.let { getSystemService(AudioManager::class.java).abandonAudioFocusRequest(it) }
+        focus = null
+    }
+
     private fun beginConversation(chime: Boolean) {
+        holdAudio()
         stopWake()
         OptimusLive.error = null
         OptimusLive.heard = ""
@@ -231,6 +251,9 @@ class OptimusService : Service() {
                 // Phone actions: the server hands them over one at a time and continues with each result.
                 while (r?.optJSONObject("pending") != null && OptimusLive.state == "thinking") {
                     val p = r.getJSONObject("pending")
+                    // Playing something: let go of the paused audio first so the music app starts right away.
+                    val tool = p.optString("tool")
+                    if (tool == "play_media" || tool == "play_youtube" || (tool == "media_control" && p.optJSONObject("args")?.optString("action") == "play")) releaseAudio()
                     val done = withContext(Dispatchers.IO) { actions.run(p.optString("tool"), p.optJSONObject("args") ?: JSONObject()) }
                     if (done.leaves) leaves = true
                     r = repo.api.call("POST", "/api/optimus/phone", JSONObject().put("id", p.getString("id")).put("ok", done.ok).put("text", done.text)) as? JSONObject
@@ -254,6 +277,7 @@ class OptimusService : Service() {
     }
 
     private fun endConversation(error: String? = null) {
+        releaseAudio()
         voice.cancel()
         current?.stop()
         natural?.unload()

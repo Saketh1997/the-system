@@ -83,6 +83,12 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                 var floor = 0f
                 var hot = 0
                 var total = 0L; var ran = 0L
+                // Echo cancellation takes the phone's own sound (music, videos) out of the mic, so "Optimus" is heard
+                // over music from the speaker. Not every phone has it; then it is simply skipped.
+                val aec = if (android.media.audiofx.AcousticEchoCanceler.isAvailable())
+                    runCatching { android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
+                val ns = if (android.media.audiofx.NoiseSuppressor.isAvailable())
+                    runCatching { android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
                 rec.startRecording()
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
@@ -94,7 +100,9 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                     // Background level: follows quiet quickly, loud slowly (so speech doesn't raise it).
                     floor = if (floor == 0f) rms else if (rms < floor) floor * 0.8f + rms * 0.2f else floor * 0.998f + rms * 0.002f
                     total++
-                    if (rms > maxOf(floor * GATE_RATIO, MIN_RMS)) {
+                    // Steady sound (music, TV, a busy room) keeps the gate open: there the background level rises to the
+                    // music's level and a voice is no longer 2.5x louder, so the gate alone would never open.
+                    if (rms > maxOf(floor * GATE_RATIO, MIN_RMS) || floor > SUSTAINED) {
                         if (stream == null) {
                             stream = kws.createStream("")
                             for (p in pre) stream.acceptWaveform(p, RATE)
@@ -120,6 +128,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                     if (total % 600 == 0L) duty = ran.toFloat() / total // every minute
                 }
                 stream?.release()
+                aec?.release(); ns?.release()
                 duty = if (total > 0) ran.toFloat() / total else 0f
             } catch (t: Throwable) {
                 Log.w("WakeWord", "stopped: ${t.message}")
@@ -147,6 +156,8 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
         /** Gate opens at this many times the background level (or MIN_RMS, about -54 dBFS), stays open 2 s. */
         private const val GATE_RATIO = 2.5f
         private const val MIN_RMS = 0.002f
+        /** Background level (about -46 dBFS) above which the model runs all the time. */
+        private const val SUSTAINED = 0.005f
         private const val HANGOVER = 20
         private const val PREROLL = 5
         /** Share of time the keyword model ran (0..1), for Settings. */
