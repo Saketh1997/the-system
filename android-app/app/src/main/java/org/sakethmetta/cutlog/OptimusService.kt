@@ -27,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.time.LocalDate
@@ -68,6 +70,7 @@ class OptimusService : Service() {
     private val popup by lazy {
         OptimusPopup(this, onInterrupt = { if (OptimusLive.state == "speaking") { current?.stop(); listen() } }, onEnd = { endConversation() })
     }
+    private val actions by lazy { PhoneActions(this) }
     private val speaker by lazy { Speaker(this) { prefs.lang } }
     private var natural: NaturalSpeaker? = null
     private var current: Talker? = null
@@ -169,9 +172,18 @@ class OptimusService : Service() {
         OptimusLive.state = "thinking"
         notifyState()
         scope.launch {
+            var leaves = false
             val reply = try {
-                val body = JSONObject().put("text", text).put("date", LocalDate.now().toString()).put("voice", true)
-                val r = repo.api.call("POST", "/api/optimus", body) as? JSONObject
+                val phone = JSONObject().put("tools", JSONArray(PhoneActions.TOOLS)).put("calendar", prefs.calendar)
+                val body = JSONObject().put("text", text).put("date", LocalDate.now().toString()).put("voice", true).put("phone", phone)
+                var r = repo.api.call("POST", "/api/optimus", body) as? JSONObject
+                // Phone actions: the server hands them over one at a time and continues with each result.
+                while (r?.optJSONObject("pending") != null && OptimusLive.state == "thinking") {
+                    val p = r.getJSONObject("pending")
+                    val done = withContext(Dispatchers.IO) { actions.run(p.optString("tool"), p.optJSONObject("args") ?: JSONObject()) }
+                    if (done.leaves) leaves = true
+                    r = repo.api.call("POST", "/api/optimus/phone", JSONObject().put("id", p.getString("id")).put("ok", done.ok).put("text", done.text)) as? JSONObject
+                }
                 OptimusLive.lastDing = r?.optJSONObject("ding")
                 r?.optString("reply")?.takeIf { it.isNotBlank() }
             } catch (e: IOException) {
@@ -185,7 +197,8 @@ class OptimusService : Service() {
             OptimusLive.state = "speaking"
             OptimusLive.reply = reply
             notifyState()
-            current = talker().also { it.speak(reply) { if (OptimusLive.state == "speaking") listen() } }
+            // After opening an app or starting music/video, stop listening: the mic would hear the song or video.
+            current = talker().also { it.speak(reply) { if (OptimusLive.state == "speaking") { if (leaves) endConversation() else listen() } } }
         }
     }
 

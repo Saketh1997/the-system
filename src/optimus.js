@@ -11,6 +11,7 @@ import { toolbox, OLLAMA_URL } from "./toolbox.js";
 import { CLAUDE_TOOLS } from "./tools.js";
 import { runQwen } from "./qwen.js";
 import { forVoice, stripLabel } from "./spoken.js";
+import { offerable, CLAUDE_HIDDEN } from "./phone.js";
 
 const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
@@ -43,6 +44,7 @@ WHAT TO DO
 1c. Tasks (Vikunja quests): when he says he finished something (a workout, a chore, study, any to-do), call find_tasks with its key words. If one open task clearly matches, complete_task it. If two or more could match, or none clearly does, ask which one (name them briefly); never guess. Workouts: log the sets or run AND complete the matching workout quest if there is one. Say which task you closed. If he says it was the wrong one, reopen_task it.
 2. If he asks to fix or remove an entry, use delete_entry with the id from the log, then log the corrected item.
 3. Then answer. Use his real numbers from the log below.
+3b. On the phone you can act on the phone itself: alarms, timers, music and audiobooks, YouTube, browser, apps, camera, settings, the screen (home closes the app on screen), messages, calls, calendar, notes, files. Use those tools; never say you cannot do these. Calls and message replies need his spoken yes first: call the tool without confirmed, ask, and only after he says yes call again with confirmed true. Short phone reminders ("in 20 minutes") are timers; to-dos are tasks.
 4. Anything else (reminders, to-dos, his study tablet, memory, the web): use the matching tool. If none of your tools fits, call find_tool with a short description of the task. If no tool can do it, or it needs real expertise or building something new, use ask_claude.
 5. Never claim you did something unless a tool call succeeded. If a tool result says ERROR, the tool failed: tell him it failed and why in a few words. Never report a failure as "nothing found" or "no tasks".
 
@@ -114,8 +116,8 @@ const VOICE_RULES = `SPOKEN CONVERSATION (this turn overrides HOW TO ANSWER)
 let busy = Promise.resolve();
 
 // Runs one optimus turn. Calls are serialized so logs stay in order.
-export function ask(text, date = today(), { voice = false } = {}) {
-  const run = busy.then(() => runOnce(text, date, voice));
+export function ask(text, date = today(), { voice = false, phone = null } = {}) {
+  const run = busy.then(() => runOnce(text, date, voice, phone));
   busy = run.catch(() => {});
   return run;
 }
@@ -123,7 +125,7 @@ export function ask(text, date = today(), { voice = false } = {}) {
 // Local tools as Claude Agent SDK tools (same registry, same handlers). Paper Desk goes to Claude as its own MCP server.
 function claudeServers(ctx) {
   const tools = toolbox.list()
-    .filter((e) => e.zodSchema && !CLAUDE_TOOLS.has(e.name))
+    .filter((e) => e.zodSchema && !CLAUDE_TOOLS.has(e.name) && !CLAUDE_HIDDEN.has(e.name) && offerable(e, ctx))
     .map((e) => tool(e.name, e.description, e.params, async (a) => {
       const r = await toolbox.call(e.name, a, ctx);
       return { content: [{ type: "text", text: r.text }], ...(r.ok ? {} : { isError: true }) };
@@ -175,10 +177,10 @@ async function runClaude(prompt, ctx) {
   return reply;
 }
 
-async function runOnce(userText, date, voice = false) {
+async function runOnce(userText, date, voice = false, phone = null) {
   store.assertDate(date);
   const logs = [];
-  const ctx = { date, logs, writes: 0 };
+  const ctx = { date, logs, writes: 0, phone };
   const prompt = contextBlock(date, userText, voice);
   let reply = null;
   let via = null;

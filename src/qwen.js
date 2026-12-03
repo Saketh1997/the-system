@@ -2,6 +2,7 @@
 // Each message gets the core tools, the best search matches for the message (plus the tools they need first),
 // and find_tool for anything else. Tools found during the turn join the list for the following rounds.
 import { OLLAMA_URL } from "./toolbox.js";
+import { offerable } from "./phone.js";
 
 export const QWEN_MODEL = process.env.OPTIMUS_MODEL || "qwen3-4b-instruct-32k";
 const MAX_ROUNDS = Number(process.env.OPTIMUS_MAX_ROUNDS || 8);
@@ -68,7 +69,7 @@ export async function runQwen({ system, prompt, query, box, ctx, signal, core, v
   const active = new Map();
   const add = (name) => {
     const e = box.get(name);
-    if (!e || active.has(name)) return;
+    if (!e || active.has(name) || !offerable(e, ctx)) return;
     active.set(name, e);
     for (const n of e.needs) add(n);
   };
@@ -100,10 +101,13 @@ export async function runQwen({ system, prompt, query, box, ctx, signal, core, v
       if (name === "find_tool") {
         const hits = await box.search(String(args.query || ""), 3, { exclude: [...active.keys()] });
         hits.forEach((h) => add(h.entry.name));
-        content = JSON.stringify({ now_available: hits.map((h) => ({ name: h.entry.name, description: h.entry.description })), next: "Call the best one directly." });
-        ctx.calls.push({ name, query: args.query, found: hits.map((h) => h.entry.name) });
+        const usable = hits.filter((h) => active.has(h.entry.name));
+        content = JSON.stringify({ now_available: usable.map((h) => ({ name: h.entry.name, description: h.entry.description })), next: "Call the best one directly." });
+        ctx.calls.push({ name, query: args.query, found: usable.map((h) => h.entry.name) });
       } else {
-        const r = await box.call(name, args, ctx);
+        const r = box.has(name) && !offerable(box.get(name), ctx)
+          ? { ok: false, text: `${name} only works when Saketh talks from the phone app.` }
+          : await box.call(name, args, ctx);
         if (box.has(name)) add(name);
         content = r.ok ? r.text : failureContent(name, r.text);
         ctx.calls.push({ name, ok: r.ok });

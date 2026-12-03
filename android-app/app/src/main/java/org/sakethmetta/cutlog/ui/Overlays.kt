@@ -215,6 +215,72 @@ private fun OptimusPopupSettings(onPickFace: () -> Unit) {
     Spacer(Modifier.height(8.dp))
 }
 
+/**
+ * What Optimus may do on the phone. Runtime permissions are asked here in one go; notification access, screen
+ * control and all files access are switches in Android Settings (rows open them). Sideloaded apps on Android 13+
+ * must first get "Allow restricted settings" (App info > menu) before the first two can be turned on.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OptimusPhoneSettings(vm: AppVM) {
+    val ctx = LocalContext.current
+    val p = vm.prefs
+    var tick by remember { mutableStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { tick++; onPauseOrDispose {} }
+    val runtime = buildList {
+        addAll(listOf(android.Manifest.permission.CALL_PHONE, android.Manifest.permission.READ_CONTACTS, android.Manifest.permission.READ_CALENDAR,
+            android.Manifest.permission.WRITE_CALENDAR, android.Manifest.permission.READ_SMS))
+        if (android.os.Build.VERSION.SDK_INT >= 33) addAll(listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO, android.Manifest.permission.READ_MEDIA_AUDIO))
+        else add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
+    val granted = remember(tick) { runtime.count { ctx.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED } }
+    val listener = remember(tick) { org.sakethmetta.cutlog.OptimusNotifications.enabled(ctx) }
+    val screen = remember(tick) {
+        (android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "").contains(ctx.packageName)
+    }
+    val files = remember(tick) { android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager() }
+    val open = { action: String, pkg: Boolean ->
+        val i = android.content.Intent(action).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (pkg) i.data = android.net.Uri.parse("package:${ctx.packageName}")
+        runCatching { ctx.startActivity(i) }
+        Unit
+    }
+    var cal by remember { mutableStateOf(p.calendar) }
+    val notes = remember { org.sakethmetta.cutlog.PhoneActions.notesApps(ctx) }
+    var note by remember { mutableStateOf(org.sakethmetta.cutlog.PhoneActions.notesApp(ctx, p.notesApp) ?: "") }
+
+    Text("OPTIMUS PHONE ACCESS", style = label, color = Sys.dim)
+    SysToggle("Calls, contacts, calendar, SMS, media", "$granted of ${runtime.size} allowed${if (granted < runtime.size) ": tap to allow" else ""}", granted == runtime.size) {
+        ask.launch(runtime.toTypedArray())
+    }
+    SysToggle("Messages and music control", if (listener) "Reads chat notifications and their reply button; controls one app's player" else "Off: tap, then turn on \"Optimus messages\"", listener) {
+        open(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, false)
+    }
+    SysToggle("Screen control", if (screen) "Home (closes the app on screen), Back, Recents, lock" else "Off: tap, then Installed apps > \"Optimus screen control\"", screen) {
+        open(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS, false)
+    }
+    SysToggle("All files access", if (files) "Finds documents and PDFs, not only photos and music" else "Off: tap to let Optimus search documents", files) {
+        open(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, true)
+    }
+    if (!listener || !screen) Text("If Android greys out a switch (\"restricted setting\"): App info for The System > ⋮ menu > Allow restricted settings, then try again.",
+        color = Sys.dim, fontSize = 11.sp)
+    Spacer(Modifier.height(8.dp))
+    Text("DEFAULT CALENDAR (say \"on Outlook\" or \"on Notion\" to use another)", style = label, color = Sys.dim)
+    Spacer(Modifier.height(6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("google" to "Google", "outlook" to "Outlook", "notion" to "Notion").forEach { (k, n) -> SysChip(n, selected = cal == k) { cal = k; p.calendar = k } }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text("NOTES APP", style = label, color = Sys.dim)
+    Spacer(Modifier.height(6.dp))
+    if (notes.isEmpty()) Text("No notes app found on the phone.", color = Sys.dim, fontSize = 11.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        notes.forEach { (pkg, name) -> SysChip(name, selected = note == pkg) { note = pkg; p.notesApp = pkg } }
+    }
+    Spacer(Modifier.height(10.dp))
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions, onClose: () -> Unit) {
@@ -246,6 +312,7 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
                     Spacer(Modifier.height(8.dp))
                     OptimusVoiceSettings(vm)
                     OptimusPopupSettings(actions.onPickFace)
+                    OptimusPhoneSettings(vm)
                     SysToggle("See-through", "Show your wallpaper behind the System windows", see) { see = it; actions.onSeeThrough(it) }
                     SysToggle("Calm mode", "No animation: popups and messages appear and go without moving", calm) { calm = it; actions.onCalm(it) }
                     SysToggle("Open in display mode", "For a spare phone used as an always-on status screen", disp) { disp = it }

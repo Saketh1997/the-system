@@ -1,0 +1,294 @@
+// Phone actions for Optimus: tools that run on Saketh's phone (alarms, music, calls, messages, calendar, notes...).
+//
+// The model calls them like any tool. The server cannot do them itself, so a turn started by the phone app
+// (POST /api/optimus with `phone`) is a PhoneTurn: when a phone tool runs, the HTTP answer to the app is
+// { pending: { id, tool, args } }; the app does it and posts the result to /api/optimus/phone, whose answer is
+// the next pending action or the final reply. The model's loop just awaits the tool result as usual.
+//
+// Safety: calls and message replies need a spoken yes. The phone enforces it (PhoneActions.kt): the first call
+// returns "ask him to confirm"; only a later turn may pass confirmed=true.
+// Privacy: message text never goes to the Claude fallback (CLAUDE_HIDDEN).
+import crypto from "node:crypto";
+import { z } from "zod";
+import { toolbox } from "./toolbox.js";
+
+const PHONE_TIMEOUT_MS = 90_000;
+const NOTION_TOKEN = process.env.NOTION_TOKEN || "";
+const NOTION_CALENDAR_DB = process.env.NOTION_CALENDAR_DB || "";
+const TZ = process.env.TZ || "America/New_York";
+
+// ------------------------------------------------------------------ turn bridge
+const turns = new Map();
+
+export class PhoneTurn {
+  constructor(info = {}) {
+    this.id = crypto.randomUUID();
+    this.info = info; // { tools: [...], calendar: "google" | "outlook" | "notion" | "" }
+    this.waiter = null;
+    this.buffered = [];
+    this.toolDone = null;
+    this.timer = null;
+    turns.set(this.id, this);
+  }
+
+  emit(ev) {
+    if (this.waiter) { const w = this.waiter; this.waiter = null; w(ev); } else this.buffered.push(ev);
+    if (ev.done || ev.error) setTimeout(() => turns.delete(this.id), 5000).unref?.();
+  }
+
+  /** The next thing for the app: a pending phone action, the final reply ({done}) or a failure ({error}). */
+  next() {
+    return new Promise((res) => { if (this.buffered.length) res(this.buffered.shift()); else this.waiter = res; });
+  }
+
+  /** Runs a phone action: hands it to the app and waits for its result. */
+  run(tool, args) {
+    return new Promise((res) => {
+      this.toolDone = res;
+      this.timer = setTimeout(() => { this.toolDone = null; res({ ok: false, text: "The phone did not answer in time." }); }, PHONE_TIMEOUT_MS);
+      this.emit({ pending: { id: this.id, tool, args } });
+    });
+  }
+
+  answer(r) {
+    clearTimeout(this.timer);
+    const f = this.toolDone;
+    this.toolDone = null;
+    f?.({ ok: r?.ok !== false, text: String(r?.text ?? "") });
+  }
+
+  static get(id) { return turns.get(id); }
+}
+
+/** A phone tool's run(): forward to the phone, throw its error so the model sees ERROR. */
+const viaPhone = (tool, map = (a) => a) => async (a, ctx) => {
+  if (!ctx.phone) throw new Error("Only works when Saketh talks from the phone app.");
+  const r = await ctx.phone.run(tool, map(a, ctx));
+  if (!r.ok) throw new Error(r.text || "the phone refused");
+  ctx.logs?.push(`Phone: ${tool.replace(/_/g, " ")}`);
+  return r.text || "Done.";
+};
+
+// ------------------------------------------------------------------ YouTube (no API key: the results page)
+export async function youtubeFind(query) {
+  const res = await fetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=en`, {
+    headers: { "Accept-Language": "en-US,en;q=0.9", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140 Safari/537.36" },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`YouTube search ${res.status}`);
+  const html = await res.text();
+  const out = [];
+  for (const m of html.matchAll(/"videoRenderer":\{"videoId":"([\w-]{11})"[\s\S]{0,1500}?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/g)) {
+    if (!out.some((v) => v.id === m[1])) out.push({ id: m[1], title: JSON.parse(`"${m[2]}"`) });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ Notion calendar (a database with a date property)
+async function notion(path, body) {
+  if (!NOTION_TOKEN || !NOTION_CALENDAR_DB) throw new Error("Notion calendar is not set up on the server (NOTION_TOKEN, NOTION_CALENDAR_DB).");
+  const res = await fetch(`https://api.notion.com/v1/${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${NOTION_TOKEN}`, "Notion-Version": "2022-06-28", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  const j = await res.json();
+  if (!res.ok) throw new Error(`Notion ${res.status}: ${j.message || ""}`);
+  return j;
+}
+
+let notionProps = null;
+async function notionSchema() {
+  if (notionProps) return notionProps;
+  const res = await fetch(`https://api.notion.com/v1/databases/${NOTION_CALENDAR_DB}`, {
+    headers: { Authorization: `Bearer ${NOTION_TOKEN}`, "Notion-Version": "2022-06-28" }, signal: AbortSignal.timeout(20000),
+  });
+  const j = await res.json();
+  if (!res.ok) throw new Error(`Notion ${res.status}: ${j.message || ""}`);
+  const props = Object.entries(j.properties || {});
+  notionProps = { title: props.find(([, p]) => p.type === "title")?.[0], date: props.find(([, p]) => p.type === "date")?.[0] };
+  if (!notionProps.title || !notionProps.date) throw new Error("The Notion calendar database needs a title and a date property.");
+  return notionProps;
+}
+
+async function notionEvents(from, to) {
+  const p = await notionSchema();
+  const j = await notion(`databases/${NOTION_CALENDAR_DB}/query`, {
+    filter: { and: [{ property: p.date, date: { on_or_after: from } }, { property: p.date, date: { on_or_before: to } }] },
+    sorts: [{ property: p.date, direction: "ascending" }], page_size: 25,
+  });
+  return j.results.map((r) => ({
+    title: (r.properties[p.title]?.title || []).map((t) => t.plain_text).join("") || "(untitled)",
+    start: r.properties[p.date]?.date?.start, end: r.properties[p.date]?.date?.end || undefined,
+  }));
+}
+
+async function notionAdd(a) {
+  const p = await notionSchema();
+  await notion("pages", {
+    parent: { database_id: NOTION_CALENDAR_DB },
+    properties: {
+      [p.title]: { title: [{ text: { content: a.title } }] },
+      [p.date]: { date: { start: a.start, ...(a.end ? { end: a.end } : {}), ...(a.start.length > 10 ? { time_zone: TZ } : {}) } },
+    },
+  });
+  return `Added "${a.title}" to the Notion calendar.`;
+}
+
+const pickCalendar = (a, ctx) => (a.calendar || ctx.phone?.info?.calendar || "google").toLowerCase();
+const isoDay = z.string().describe("YYYY-MM-DD");
+const isoTime = z.string().describe("YYYY-MM-DDTHH:MM (local time) or YYYY-MM-DD for all day");
+
+// ------------------------------------------------------------------ the tools
+const P = { group: "phone", phone: true };
+export const PHONE_TOOLS = [
+  {
+    ...P, name: "set_alarm", write: true,
+    description: "Set an alarm on Saketh's phone.",
+    examples: ["wake me up at 6:30", "set an alarm for 7 am", "alarm at 5:45 called gym"],
+    params: { time: z.string().describe("24 hour HH:MM"), label: z.string().optional() },
+    run: viaPhone("set_alarm"),
+  },
+  {
+    ...P, name: "set_timer", write: true,
+    description: "Start a countdown timer on the phone.",
+    examples: ["set a timer for 10 minutes", "timer 90 seconds for rest", "remind me in 20 minutes with a timer"],
+    params: { seconds: z.number().int().positive(), label: z.string().optional() },
+    run: viaPhone("set_timer"),
+  },
+  {
+    ...P, name: "media_control", write: true,
+    description: "Play, pause, skip or go back in whatever is playing on the phone (music, audiobook, YouTube). app: limit it to one app, e.g. symfonium, audiobookshelf, youtube.",
+    examples: ["pause the music", "resume", "next song", "skip", "pause the video", "play the audiobook again", "stop audiobookshelf"],
+    params: { action: z.enum(["play", "pause", "next", "previous", "stop"]), app: z.string().optional() },
+    run: viaPhone("media_control"),
+  },
+  {
+    ...P, name: "play_media", write: true,
+    description: "Play something by name in a music or audiobook app: Symfonium (his music), Audiobookshelf (audiobooks), YouTube Music, Spotify. For a YouTube video use play_youtube.",
+    examples: ["play Coldplay on Symfonium", "play my workout playlist", "continue my audiobook", "play Atomic Habits on Audiobookshelf"],
+    params: { query: z.string().describe("Song, artist, album, playlist or book"), app: z.string().optional().describe("symfonium (default for music), audiobookshelf, youtube music, spotify") },
+    run: viaPhone("play_media"),
+  },
+  {
+    ...P, name: "play_youtube", write: true,
+    description: "Find a YouTube video and open it in the YouTube app.",
+    examples: ["play the latest MKBHD video on YouTube", "open a YouTube video about deadlift form", "put on lofi beats on youtube"],
+    params: { query: z.string() },
+    run: async (a, ctx) => {
+      const hits = await youtubeFind(a.query);
+      if (!hits.length) throw new Error(`No YouTube video found for "${a.query}".`);
+      const r = await viaPhone("open_url")({ url: `https://www.youtube.com/watch?v=${hits[0].id}`, app: "youtube" }, ctx);
+      return `${r} Playing "${hits[0].title}".`;
+    },
+  },
+  {
+    ...P, name: "open_url", write: true,
+    description: "Open a web page or a web search in the phone's browser.",
+    examples: ["open reddit", "search the web for protein in paneer on my phone", "open github.com", "show me the weather website"],
+    params: { url: z.string().optional().describe("Full address"), search: z.string().optional().describe("Words to search instead of an address") },
+    run: viaPhone("open_url", (a) => ({ url: a.url || `https://www.google.com/search?q=${encodeURIComponent(a.search || "")}` })),
+  },
+  {
+    ...P, name: "open_app", write: true,
+    description: "Open an app on the phone by its name (camera, recorder, any installed app).",
+    examples: ["open the camera", "open WhatsApp", "start the voice recorder", "open Symfonium", "open the calculator"],
+    params: {
+      name: z.string().describe("App name as on the home screen, or camera / selfie / video / recorder"),
+    },
+    run: viaPhone("open_app"),
+  },
+  {
+    ...P, name: "open_settings", write: true,
+    description: "Open a page of the phone's Settings: wifi, bluetooth, hotspot, battery, display, sound, volume, notifications, location, apps, storage, data, airplane, nfc, accessibility, date, developer, security, or app:<name> for one app.",
+    examples: ["open wifi settings", "show bluetooth", "battery settings", "open the settings for WhatsApp", "turn on hotspot"],
+    params: { page: z.string() },
+    run: viaPhone("open_settings"),
+  },
+  {
+    ...P, name: "screen_action", write: true,
+    description: "Act on the screen: home (closes the app on screen), back, recents, notifications, lock.",
+    examples: ["close this app", "go home", "go back", "show recent apps", "lock the phone", "pull down notifications"],
+    params: { action: z.enum(["home", "back", "recents", "notifications", "lock"]) },
+    run: viaPhone("screen_action"),
+  },
+  {
+    ...P, name: "read_messages",
+    description: "Read Saketh's recent messages on the phone (SMS, WhatsApp, Telegram, any chat app notifications). from: only one person.",
+    examples: ["read my messages", "any new texts", "what did Mom send", "read my WhatsApp messages"],
+    params: { from: z.string().optional(), app: z.string().optional(), limit: z.number().int().optional() },
+    run: viaPhone("read_messages"),
+  },
+  {
+    ...P, name: "reply_message", write: true, needs: ["read_messages"],
+    description: "Reply to a message on the phone. Needs Saketh's spoken yes: call it first WITHOUT confirmed, read back who and what, and ask. Only after he says yes in his next message call again with confirmed true.",
+    examples: ["reply to Mom saying I'll be late", "text back ok", "tell Rahul I'm on my way"],
+    params: { to: z.string(), text: z.string(), confirmed: z.boolean().optional() },
+    run: viaPhone("reply_message"),
+  },
+  {
+    ...P, name: "call_contact", write: true,
+    description: "Phone call a contact or number. Needs Saketh's spoken yes: call it first WITHOUT confirmed, say who and which number, and ask. Only after he says yes in his next message call again with confirmed true.",
+    examples: ["call Mom", "phone Rahul", "call 555 123 4567", "ring dad's mobile"],
+    params: { who: z.string().describe("Contact name or phone number"), confirmed: z.boolean().optional() },
+    run: viaPhone("call_contact"),
+  },
+  {
+    ...P, name: "take_note", write: true,
+    description: "Save a note in the notes app on the phone.",
+    examples: ["take a note", "note that the gym closes at 9", "write down this idea", "save a note: buy creatine"],
+    params: { text: z.string(), title: z.string().optional() },
+    run: viaPhone("take_note"),
+  },
+  {
+    ...P, name: "find_file",
+    description: "Search the phone's storage for files by name (documents, PDFs, photos, music, downloads). Returns matches with an id for open_file.",
+    examples: ["find my resume pdf", "where is the lease document", "search my phone for the invoice", "find the photo called passport"],
+    params: { query: z.string(), kind: z.enum(["any", "document", "image", "audio", "video"]).optional() },
+    run: viaPhone("find_file"),
+  },
+  {
+    ...P, name: "open_file", write: true, needs: ["find_file"],
+    description: "Open a file found with find_file, by its id.",
+    examples: ["open it", "open the first one"],
+    params: { id: z.string() },
+    run: viaPhone("open_file"),
+  },
+  {
+    ...P, name: "calendar_events",
+    description: "Saketh's calendar events between two days. calendar: google, outlook or notion; omit for his default.",
+    examples: ["what's on my calendar today", "am I free tomorrow afternoon", "my meetings this week", "what's on my outlook calendar"],
+    params: { from: isoDay, to: isoDay, calendar: z.enum(["google", "outlook", "notion"]).optional() },
+    run: async (a, ctx) => {
+      if (pickCalendar(a, ctx) === "notion") return JSON.stringify(await notionEvents(a.from, a.to));
+      return viaPhone("calendar_events", (x) => ({ ...x, calendar: pickCalendar(x, ctx) }))(a, ctx);
+    },
+  },
+  {
+    ...P, name: "calendar_add", write: true,
+    description: "Add an event to Saketh's calendar. calendar: google, outlook or notion; omit for his default. Use local times.",
+    examples: ["add dentist on Friday at 3 pm", "put gym at 6 tomorrow on my calendar", "schedule a call with Priya Monday 10 to 10:30 on outlook"],
+    params: { title: z.string(), start: isoTime, end: isoTime.optional(), calendar: z.enum(["google", "outlook", "notion"]).optional() },
+    run: async (a, ctx) => {
+      if (pickCalendar(a, ctx) === "notion") { const r = await notionAdd(a); ctx.logs?.push(`Calendar: ${a.title}`); return r; }
+      return viaPhone("calendar_add", (x) => ({ ...x, calendar: pickCalendar(x, ctx) }))(a, ctx);
+    },
+  },
+];
+
+/** Tools never offered to the Claude fallback (message contents stay on the home server). */
+export const CLAUDE_HIDDEN = new Set(["read_messages", "reply_message"]);
+
+/** Whether a tool can be offered for this turn: phone tools only to a phone turn that has them. */
+export function offerable(entry, ctx) {
+  if (!entry.phone) return true;
+  const have = ctx.phone?.info?.tools;
+  return !!ctx.phone && (!Array.isArray(have) || have.includes(entry.name));
+}
+
+export function loadPhoneTools(box = toolbox) {
+  box.removeGroup("phone");
+  for (const t of PHONE_TOOLS) box.add(t);
+}

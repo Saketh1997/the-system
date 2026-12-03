@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import * as store from "./db.js";
 import * as xp from "./xp.js";
 import { ask, today, shiftDate } from "./optimus.js";
+import { PhoneTurn, loadPhoneTools } from "./phone.js";
 import { priorityQuests } from "./quests.js";
 import { toolbox, mcpRoute, warmModels } from "./toolbox.js";
 import { QWEN_MODEL } from "./qwen.js";
@@ -169,11 +170,34 @@ app.post(["/api/optimus", "/api/coach"], withDing(async (req, res) => {
   if (!text) return void res.status(400).json({ error: "Message is empty." });
   if (text.length > 4000) return void res.status(400).json({ error: "Message is over 4,000 characters." });
   const date = req.body?.date || today();
+  const voice = req.body?.voice === true;
+  if (req.body?.phone && typeof req.body.phone === "object") {
+    // A turn from the phone app: phone tools are offered, and their actions go back to the app (src/phone.js).
+    const p = req.body.phone;
+    const turn = new PhoneTurn({ tools: Array.isArray(p.tools) ? p.tools.map(String) : undefined, calendar: String(p.calendar || "") });
+    turn.before = xp.snapshot();
+    ask(text, date, { voice, phone: turn }).then((r) => turn.emit({ done: r }), (e) => turn.emit({ error: e }));
+    return void sendPhoneEvent(res, turn, await turn.next());
+  }
   try {
-    return await ask(text, date, { voice: req.body?.voice === true });
+    return await ask(text, date, { voice });
   } catch (e) {
     res.status(502).json({ error: e.message, logs: e.logs || [] });
   }
+}));
+
+function sendPhoneEvent(res, turn, ev) {
+  if (ev.pending) return res.json({ pending: ev.pending });
+  if (ev.error) return res.status(502).json({ error: ev.error.message, logs: ev.error.logs || [] });
+  res.json({ ...ev.done, ding: xp.ding(turn.before) });
+}
+
+// The app's answer to a pending phone action: { id, ok, text }. Answers with the next action or the reply.
+app.post("/api/optimus/phone", wrap(async (req, res) => {
+  const turn = PhoneTurn.get(String(req.body?.id || ""));
+  if (!turn) return void res.status(404).json({ error: "That Optimus turn is over." });
+  turn.answer({ ok: req.body?.ok !== false, text: req.body?.text });
+  sendPhoneEvent(res, turn, await turn.next());
 }));
 
 // The toolbox over MCP (find_tool + call_tool), behind the app token like the rest of /api.
@@ -187,6 +211,7 @@ app.get("/api/export", wrap((_req, res) => {
 
 app.use(express.static(path.join(here, "..", "public"), { maxAge: "1h", index: "index.html" }));
 
+loadPhoneTools(toolbox);
 loadPaperDesk(toolbox);
 const warm = () => warmModels(QWEN_MODEL).catch((e) => console.error(`[ollama] warm up: ${e.message}`));
 warm().then(() => toolbox.index()).then(() => console.log(`[toolbox] ${toolbox.list().length} tools indexed`), (e) => console.error(`[toolbox] index: ${e.message}`));

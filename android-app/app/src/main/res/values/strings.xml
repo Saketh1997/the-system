@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">The System</string>
     <string name="widget_desc">Level, XP bar, attributes, priority quests and today\'s numbers. Stretch it to fill a home screen page.</string>
+    <string name="optimus_accessibility">Lets Optimus press Home (closes the app on screen), Back and Recents, open the notification shade and lock the phone when you ask. It reads nothing on the screen.</string>
 </resources>

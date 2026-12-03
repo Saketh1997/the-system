@@ -99,5 +99,15 @@ class Prefs(ctx: Context) {
         get() = app.getBoolean("headset_wake", false)
         set(v) = app.edit().putBoolean("headset_wake", v).apply()
 
+    /** Optimus's calendar when he doesn't name one: google, outlook or notion. */
+    var calendar: String
+        get() = app.getString("calendar", "google") ?: "google"
+        set(v) = app.edit().putString("calendar", v).apply()
+
+    /** Package of the notes app Optimus writes notes into ("" = the first notes app found). */
+    var notesApp: String
+        get() = app.getString("notes_app", "") ?: ""
+        set(v) = app.edit().putString("notes_app", v).apply()
+
     val configured get() = server.isNotBlank() && token.isNotBlank()
 }
