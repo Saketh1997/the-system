@@ -82,6 +82,15 @@ export async function youtubeFind(query) {
     if (!out.some((v) => v.id === m[1])) out.push({ id: m[1], title: JSON.parse(`"${m[2]}"`) });
     if (out.length >= 3) break;
   }
+  // YouTube's layout changes: fall back to the first video ids in page order (titles where one follows nearby).
+  if (!out.length) {
+    for (const m of html.matchAll(/"videoId":"([\w-]{11})"/g)) {
+      if (out.some((v) => v.id === m[1])) continue;
+      const near = html.slice(m.index, m.index + 3000).match(/"title":\{(?:"runs":\[\{"text"|"simpleText"|"content"):"((?:[^"\\]|\\.)*)"/);
+      out.push({ id: m[1], title: near ? JSON.parse(`"${near[1]}"`) : query });
+      if (out.length >= 3) break;
+    }
+  }
   return out;
 }
 
