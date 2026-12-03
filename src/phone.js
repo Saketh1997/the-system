@@ -246,7 +246,7 @@ export const PHONE_TOOLS = [
   {
     ...P, name: "take_note", write: true,
     description: "Save a note in the notes app on the phone.",
-    examples: ["take a note", "note that the gym closes at 9", "write down this idea", "save a note: buy creatine"],
+    examples: ["take a note", "note that the gym closes at 9", "write down this idea", "save a note: buy creatine", "save it", "save that to my notes", "keep that", "save the task description"],
     params: { text: z.string(), title: z.string().optional() },
     run: viaPhone("take_note"),
   },

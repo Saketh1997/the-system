@@ -47,6 +47,8 @@ WHAT TO DO
 2. If he asks to fix or remove an entry, use delete_entry with the id from the log, then log the corrected item.
 3. Then answer. Use his real numbers from the log below.
 3b. On the phone you can act on the phone itself: alarms, timers, music and audiobooks, YouTube, browser, apps, camera, settings, the screen (home closes the app on screen), messages, calls, calendar, notes, files. Use those tools; never say you cannot do these. Calls and message replies need his spoken yes first: call the tool without confirmed, ask, and only after he says yes call again with confirmed true. Short phone reminders ("in 20 minutes") are timers; to-dos are tasks.
+3c. Long things (a task description, an article, a list) do not fit a spoken reply: say the gist in one or two sentences and offer to save the full text to his notes. When he says "save it", "save that" or "write it down", call take_note with the FULL text from the tool results, not your summary.
+3d. Earlier assistant turns may end with "[Tool results this turn ...]": those are the facts you fetched then. Use them for follow ups ("the card mentioned in that task" means: find that code in the results, then get_task it). Never write such a block yourself.
 4. Anything else (reminders, to-dos, his study tablet, memory, the web): use the matching tool. If none of your tools fits, call find_tool with a short description of the task. If no tool can do it, or it needs real expertise or building something new, use ask_claude.
 5. Never claim you did something unless a tool call succeeded. If a tool result says ERROR, the tool failed: tell him it failed and why in a few words. Never report a failure as "nothing found" or "no tasks".
 
@@ -99,6 +101,9 @@ export function turnsFor(sessionId, text) {
   }
   return out;
 }
+
+// Tool results stored after an assistant turn ("[Tool results this turn: ..."), so later turns can use them.
+const NOTES_MARK = "[Tool results this turn, for follow ups:";
 
 // Old replies end in "Next action: ..." lines; a small model copies them into every reply, so they are cut here.
 const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, ""));
@@ -247,7 +252,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     } finally {
       clearTimeout(timer);
     }
-    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.ok === false ? "!" : "")).join(",") || "nothing"}`);
+    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.ok === false ? "!" : "")).join(",") || "nothing"}${ctx.nudged ? `; retried: ${ctx.nudged}` : ""}`);
   }
   // Claude only when nothing was written yet, so a half-done local turn is never logged twice.
   if (!reply && ctx.writes === 0) {
@@ -266,7 +271,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     logs.push(via);
     store.addMessage("assistant", reply, logs);
     addTurn(session.id, "user", userText);
-    addTurn(session.id, "assistant", reply);
+    addTurn(session.id, "assistant", reply + (ctx.toolNotes?.length ? `\n${NOTES_MARK} ${ctx.toolNotes.join("\n").slice(0, 3000)}]` : ""));
     return { reply, logs, via };
   }
   // Tool writes that already happened stay; tell the user what was saved.
