@@ -54,12 +54,13 @@ test("without the phone app a phone tool fails clearly", async () => {
 test("plain phone commands run directly; detailed ones go to the model", async () => {
   const { quickCommand } = await import("../src/phone.js");
   assert.deepEqual(quickCommand("Optimus close the app").args, { action: "home" });
-  assert.equal(quickCommand("play music").tool, "media_control");
   assert.deepEqual(quickCommand("pause youtube").args, { action: "pause", app: "youtube" });
   assert.equal(quickCommand("next song").args.action, "next");
   assert.deepEqual(quickCommand("play Coldplay on Symfonium").args, { query: "coldplay", app: "symfonium" });
   assert.deepEqual(quickCommand("Optimus, play deadlift form tips on YouTube").args, { query: "deadlift form tips" });
   assert.equal(quickCommand("play Atomic Habits on Audiobookshelf").args.app, "audiobookshelf");
-  assert.equal(quickCommand("play music").args.action, "play");
+  assert.deepEqual(quickCommand("play music").args, { action: "play", app: "symfonium" });
+  assert.deepEqual(quickCommand("resume").args, { action: "play" });
+  assert.equal(quickCommand("go to home screen").args.action, "home");
   assert.equal(quickCommand("what is playing"), null);
 });

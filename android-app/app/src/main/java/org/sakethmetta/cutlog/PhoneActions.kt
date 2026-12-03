@@ -123,10 +123,15 @@ class PhoneActions(private val ctx: Context) {
         if (c != null) {
             val t = c.transportControls
             when (action) { "play" -> t.play(); "pause" -> t.pause(); "next" -> t.skipToNext(); "previous" -> t.skipToPrevious(); "stop" -> t.stop() }
-            return ok("Sent $action to $name.", leaves = action == "play")
+            if (action == "play") {
+                // A stale session takes play() and does nothing: check, and ask the app itself to play if so.
+                Thread.sleep(1500)
+                if (c.playbackState?.state != android.media.session.PlaybackState.STATE_PLAYING) return playSomething(c.packageName, name)
+            }
+            return ok("Playing on $name.".takeIf { action == "play" } ?: "Sent $action to $name.", leaves = action == "play")
         }
+        if (pkg != null && action == "play") return playSomething(pkg, appLabel(pkg) ?: app)
         if (pkg != null && !OptimusNotifications.enabled(ctx)) return needs("Notification access (to control one app)")
-        if (pkg != null && action == "play") return openApp(appLabel(pkg) ?: app)
         // No session list: send the media key to whatever plays now.
         val code = when (action) {
             "play" -> KeyEvent.KEYCODE_MEDIA_PLAY; "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE; "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
@@ -137,6 +142,14 @@ class PhoneActions(private val ctx: Context) {
         am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
         am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
         return ok("Sent $action to the current player.", leaves = action == "play")
+    }
+
+    /** "Play something" in one app: a voice search with an empty query (Android: play anything, usually resume). */
+    private fun playSomething(pkg: String, name: String): Result {
+        val i = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg).putExtra(SearchManager.QUERY, "")
+        if (resolves(i)) return start(i, said = "Asked $name to play.")
+        val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("Can't open $name.")
+        return start(launch, said = "$name is open but didn't start by itself: press play there.")
     }
 
     private fun playMedia(query: String, app: String): Result {

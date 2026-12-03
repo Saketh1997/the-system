@@ -331,8 +331,10 @@ export function quickCommand(text) {
     return { tool: "play_media", args: { query: what, app: where.startsWith("audiobook") ? "audiobookshelf" : where || "symfonium" }, say: `Playing ${what}.` };
   }
   if (t.split(" ").length > 4) return null;
-  const media = (action, say) => ({ tool: "media_control", args: { action, ...(app ? { app } : {}) }, say });
-  if (/^(close|exit|quit|leave|get out of|minimi[sz]e) (app|it)$|^(go )?home( screen)?$|^close$/.test(t)) return { tool: "screen_action", args: { action: "home" }, say: "Closed." };
+  // "play music" means his music app (Symfonium) unless he names another; plain "play"/"resume" is whatever played last.
+  const musicApp = app || (/\bmusic|songs?\b/.test(raw) ? "symfonium" : undefined);
+  const media = (action, say) => ({ tool: "media_control", args: { action, ...(musicApp ? { app: musicApp } : {}) }, say });
+  if (/^(close|exit|quit|leave|get out of|minimi[sz]e) (app|it)$|^(go |take me |back |return )?(to )?home( screen| page)?$|^close$/.test(t)) return { tool: "screen_action", args: { action: "home" }, say: "Closed." };
   if (/^(go )?back$/.test(t)) return { tool: "screen_action", args: { action: "back" }, say: "Done." };
   if (/^(show )?recent( apps)?$/.test(t)) return { tool: "screen_action", args: { action: "recents" }, say: "Done." };
   if (/^lock( phone| screen)?$/.test(t)) return { tool: "screen_action", args: { action: "lock" }, say: "Locked." };

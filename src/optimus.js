@@ -256,7 +256,9 @@ async function runOnce(userText, date, voice = false, phone = null) {
   const quick = phone ? quickCommand(userText) : null;
   if (quick && offerable(toolbox.get(quick.tool), ctx)) {
     const r = await toolbox.call(quick.tool, quick.args, ctx);
-    const reply = r.ok ? quick.say : `That didn't work. ${r.text.replace(/^\w+ failed: /, "")}`;
+    // The phone says what it did ("Playing on Symfonium.", "Asked YouTube to play."): say that, it names the app.
+    const phoneSaid = r.ok && /^(Playing on|Asked|Sent|.* is open)/.test(r.text) ? r.text : null;
+    const reply = r.ok ? phoneSaid || quick.say : `That didn't work. ${r.text.replace(/^\w+ failed: /, "")}`;
     console.log(`[optimus] quick ${quick.tool}${JSON.stringify(quick.args)} ${r.ok ? "ok" : "FAILED: " + r.text.slice(0, 120)}`);
     logs.push("Quick command");
     store.addMessage("user", userText);
