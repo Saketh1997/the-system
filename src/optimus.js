@@ -344,7 +344,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText) });
+      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson });
       via = "Qwen 4B (local)";
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);

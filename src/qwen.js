@@ -104,7 +104,7 @@ export function checkReply(reply, ctx, history) {
   return null;
 }
 
-export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false, preCalls = [] }) {
+export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false, preCalls = [], allowRepeat = false }) {
   if (!OLLAMA_URL) throw new Error("OLLAMA_URL is not set.");
   const active = new Map();
   const add = (name) => {
@@ -146,7 +146,11 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
       if (!reply) throw new Error("empty reply");
       const why = checkReply(reply, ctx, history);
       // Still wrong after the retry: give up on the local model for this turn (Claude takes it if nothing was written).
-      if (why && nudged) throw new Error(`unreliable reply after retry (${why.slice(0, 50)})`);
+      if (why && nudged) {
+        // In a lesson, asking him again ("Say it again") is a real answer when he hasn't tried yet.
+        if (allowRepeat && why.startsWith("You repeated")) return reply;
+        throw new Error(`unreliable reply after retry (${why.slice(0, 50)})`);
+      }
       if (why && round < MAX_ROUNDS - 1) {
         // One retry with the reason; the second answer stands.
         nudged = true;
