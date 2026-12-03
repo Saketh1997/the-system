@@ -170,6 +170,17 @@ async function saveNote(userText, history, ctx) {
   return `Saved to your notes${j.title ? `: ${j.title}` : ""}.`;
 }
 
+// "get task JA card 00", "show me the laundry task", "what does the KO-CARD-01 task say": fetch it up front.
+const TASK_ASK = /\b(get|show|open|read|fetch|pull up|find|look up|what('s| is| does| do))\b[^.?!]*?\btasks?\b(.*)$/i;
+export function preCallsFor(text) {
+  const m = String(text).match(TASK_ASK);
+  if (!m || /\b(done|finished|completed?|did|create|add|new|remind)\b/i.test(text)) return [];
+  const before = String(text).slice(0, m.index + m[0].length - m[3].length).replace(TASK_ASK, "").trim();
+  const q = (m[3] || "").replace(/\b(details?|description|for|of|the|called|named|about|say|says|please|again|optimus)\b/gi, " ").replace(/[?.!,]+/g, " ").replace(/\s+/g, " ").trim()
+    || String(text).replace(/\b(get|show|open|read|fetch|pull up|find|look up|what('s| is| does| do)|me|the|my|task|tasks|details?|description|say|says|please|optimus)\b/gi, " ").replace(/[?.!,]+/g, " ").replace(/\s+/g, " ").trim();
+  return q && q.split(" ").length <= 8 ? [{ name: "get_task", args: { query: q } }] : [];
+}
+
 let busy = Promise.resolve();
 
 // Runs one optimus turn. Calls are serialized so logs stay in order.
@@ -289,7 +300,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice });
+      reply = await runQwen({ system: systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText) });
       via = "Qwen 4B (local)";
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);

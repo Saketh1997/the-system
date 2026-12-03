@@ -64,3 +64,11 @@ test("plain phone commands run directly; detailed ones go to the model", async (
   assert.equal(quickCommand("go to home screen").args.action, "home");
   assert.equal(quickCommand("what is playing"), null);
 });
+
+test("asking for a task fetches it up front; finishing one does not", async () => {
+  const { preCallsFor } = await import("../src/optimus.js");
+  assert.deepEqual(preCallsFor("get task ja card 00"), [{ name: "get_task", args: { query: "ja card 00" } }]);
+  assert.deepEqual(preCallsFor("show me the laundry task")[0].args, { query: "laundry" });
+  assert.deepEqual(preCallsFor("I finished the laundry task"), []);
+  assert.deepEqual(preCallsFor("teach me Japanese"), []);
+});

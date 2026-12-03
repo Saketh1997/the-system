@@ -79,7 +79,7 @@ export function failureContent(name, text) {
 // A reply that says something was done ("Task saved", "Alarm set") when no tool succeeded this turn.
 const CLAIM = /\b(saved|created|added|logged|sent|marked|completed|scheduled|deleted|removed|booked|opened|opening|started|starting|playing|paused|pausing|resumed|resuming|stopped|stopping|skipped|skipping|closed|closing|calling|locked|turned (on|off)|is now (active|playing|open|closed|paused)|set (an?|the|your)|i('ve| have) (set|saved|made|added|opened|closed))\b/i;
 // "I will get its details for you": a promise instead of the tool call.
-const PROMISE = /\bi('ll| will| am going to| can now)\s+(get|fetch|look|check|save|set|find|open|add|create|send|call|play|search|read)\b/i;
+const PROMISE = /\bi('ll| will| am going to| can now)\s+(get|fetch|look|check|save|set|find|open|add|create|send|call|play|search|read)\b|^\s*(fetching|getting|looking up|checking|searching|retrieving|pulling up|loading|finding)\b/i;
 const wordSet = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2));
 export function similar(a, b) {
   const x = wordSet(a), y = wordSet(b);
@@ -104,7 +104,7 @@ export function checkReply(reply, ctx, history) {
   return null;
 }
 
-export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false }) {
+export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false, preCalls = [] }) {
   if (!OLLAMA_URL) throw new Error("OLLAMA_URL is not set.");
   const active = new Map();
   const add = (name) => {
@@ -123,6 +123,16 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
   // Qwen3's soft switch: /no_think keeps it from reasoning out loud (seconds instead of a minute per reply).
   // Earlier turns of this session (src/sessions.js) as real chat, then this message with today's context.
   const messages = [{ role: "system", content: system }, ...history, { role: "user", content: THINK ? prompt : `${prompt}\n/no_think` }];
+  // Calls the server already knows are needed (e.g. get_task for "get task JA card 00"): run them first and hand
+  // the model their results, so it only has to answer. A small model often says "Fetching..." and stops.
+  for (const pc of preCalls) {
+    add(pc.name);
+    const r = await box.call(pc.name, pc.args, ctx);
+    ctx.calls.push({ name: pc.name, ok: r.ok, args: JSON.stringify(pc.args).slice(0, 80) });
+    ctx.toolNotes.push(`${pc.name}${r.ok ? "" : " FAILED"}: ${String(r.text).slice(0, 1500)}`);
+    messages.push({ role: "assistant", content: "", tool_calls: [{ function: { name: pc.name, arguments: pc.args } }] });
+    messages.push({ role: "tool", tool_name: pc.name, content: r.ok ? r.text : failureContent(pc.name, r.text) });
+  }
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const tools = [FIND_TOOL, ...[...active.values()].map((e) => box.ollamaTool(e))];
     // Voice replies are short; tool calls fit well under this too.

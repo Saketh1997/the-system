@@ -314,7 +314,7 @@ export function loadPhoneTools(box = toolbox) {
 // Short, plain phone commands run directly, with no model in between: faster, and a 4B model sometimes answers
 // "Closing the app" without calling the tool. Anything longer or with more detail goes to the model.
 const FILLER = /\b(optimus|hey|please|can you|could you|would you|will you|just|now|for me|the|my|this|that|current|currently|right)\b/gi;
-const MEDIA_APP = /\b(symfonium|audiobookshelf|audiobook|youtube music|youtube|spotify)\b/i;
+const MEDIA_APP = /\b(symfonium|symphonium|symfonia|symphonia|symphonium|simfonium|audiobookshelf|audiobook|youtube music|youtube|spotify)\b/i;
 
 /** { tool, args, say } for a plain command, or null. */
 export function quickCommand(text) {
@@ -323,16 +323,16 @@ export function quickCommand(text) {
   const t = raw.replace(FILLER, " ").replace(MEDIA_APP, " ").replace(/\b(on|in|app|apps)\b/g, (m) => (m === "app" || m === "apps" ? " app " : " ")).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
   // "play X", "play X on Symfonium", "put on X on YouTube": the thing to play is plain text, no model needed.
   const lead = raw.replace(/^\s*(hey )?(optimus[,.]?\s+)?(please |can you |could you |would you )?/, "").replace(/[?.!]+$/, "").trim();
-  const play = lead.match(/^(?:play|put on|start playing|listen to)\s+(.+?)(?:\s+(?:on|in|from|using)\s+(symfonium|audiobookshelf|audiobooks?|youtube music|yt music|youtube|spotify))?(?:\s+please)?$/i);
+  const play = lead.match(/^(?:play|put on|start playing|listen to)\s+(.+?)(?:\s+(?:on|in|from|using)\s+(symfonium|symphonium|symfonia|symphonia|simfonium|audiobookshelf|audiobooks?|youtube music|yt music|youtube|spotify))?(?:\s+please)?$/i);
   if (play && !/^(music|it|again|something|a song|song|audiobook|video|the music|my music)$/i.test(play[1].trim())) {
     const what = play[1].replace(/^(the )?(song|album|playlist|artist|video|book|audiobook) /i, "").trim();
-    const where = (play[2] || "").toLowerCase();
+    const where = (play[2] || "").toLowerCase().replace(/^(symphonium|symfonia|symphonia|simfonium)$/, "symfonium");
     if (where === "youtube") return { tool: "play_youtube", args: { query: what }, say: `Playing ${what} on YouTube.` };
     return { tool: "play_media", args: { query: what, app: where.startsWith("audiobook") ? "audiobookshelf" : where || "symfonium" }, say: `Playing ${what}.` };
   }
   if (t.split(" ").length > 4) return null;
   // "play music" means his music app (Symfonium) unless he names another; plain "play"/"resume" is whatever played last.
-  const musicApp = app || (/\bmusic|songs?\b/.test(raw) ? "symfonium" : undefined);
+  const musicApp = (app && /^s[iy]m/.test(app) ? "symfonium" : app) || (/\bmusic|songs?\b/.test(raw) ? "symfonium" : undefined);
   const media = (action, say) => ({ tool: "media_control", args: { action, ...(musicApp ? { app: musicApp } : {}) }, say });
   if (/^(close|exit|quit|leave|get out of|minimi[sz]e) (app|it)$|^(go |take me |back |return )?(to )?home( screen| page)?$|^close$/.test(t)) return { tool: "screen_action", args: { action: "home" }, say: "Closed." };
   if (/^(go )?back$/.test(t)) return { tool: "screen_action", args: { action: "back" }, say: "Done." };

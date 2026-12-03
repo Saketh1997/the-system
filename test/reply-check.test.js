@@ -33,3 +33,7 @@ test("the repeat check ignores the tool results stored after the earlier reply",
   const h = [{ role: "assistant", content: prev + "\n[Tool results this turn, for follow ups: get_task: " + "x ".repeat(800) + "]" }];
   assert.match(checkReply(prev, { calls: [] }, h), /repeated/);
 });
+
+test("'Fetching task ...' with no tool call is a promise, not an answer", () => {
+  assert.match(checkReply("Fetching task JA-CARD-00.", { calls: [] }, []), /will do it/);
+});
