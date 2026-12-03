@@ -11,7 +11,7 @@ import { toolbox, OLLAMA_URL } from "./toolbox.js";
 import { CLAUDE_TOOLS } from "./tools.js";
 import { runQwen, extractJson } from "./qwen.js";
 import { forVoice, stripLabel } from "./spoken.js";
-import { offerable, CLAUDE_HIDDEN } from "./phone.js";
+import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
 import { sessionFor, sessionHistory, addTurn } from "./sessions.js";
 
 const TZ = process.env.TZ || "America/New_York";
@@ -252,6 +252,19 @@ async function runOnce(userText, date, voice = false, phone = null) {
   }
   const history = turnsFor(session.id, userText);
   ctx.sessionId = session.id;
+  // Plain phone commands ("close the app", "pause", "next song", "play music") run directly.
+  const quick = phone ? quickCommand(userText) : null;
+  if (quick && offerable(toolbox.get(quick.tool), ctx)) {
+    const r = await toolbox.call(quick.tool, quick.args, ctx);
+    const reply = r.ok ? quick.say : `That didn't work. ${r.text.replace(/^\w+ failed: /, "")}`;
+    console.log(`[optimus] quick ${quick.tool}${JSON.stringify(quick.args)} ${r.ok ? "ok" : "FAILED: " + r.text.slice(0, 120)}`);
+    logs.push("Quick command");
+    store.addMessage("user", userText);
+    store.addMessage("assistant", reply, logs);
+    addTurn(session.id, "user", userText);
+    addTurn(session.id, "assistant", reply);
+    return { reply, logs, via: "Quick command" };
+  }
   // "Save it / save that to my notes / write it down": the small model won't reliably call take_note, so the
   // server does it: the model only picks what to save (JSON), which it does well.
   if (phone && BACKEND === "qwen" && NOTE_INTENT.test(userText) && offerable(toolbox.get("take_note"), ctx)) {

@@ -77,7 +77,7 @@ export function failureContent(name, text) {
 }
 
 // A reply that says something was done ("Task saved", "Alarm set") when no tool succeeded this turn.
-const CLAIM = /\b(saved|created|added|logged|sent|marked|completed|scheduled|deleted|removed|booked|opened|started|set (an?|the|your)|i('ve| have) (set|saved|made|added))\b/i;
+const CLAIM = /\b(saved|created|added|logged|sent|marked|completed|scheduled|deleted|removed|booked|opened|opening|started|starting|playing|paused|pausing|resumed|resuming|stopped|stopping|skipped|skipping|closed|closing|calling|locked|turned (on|off)|is now (active|playing|open|closed|paused)|set (an?|the|your)|i('ve| have) (set|saved|made|added|opened|closed))\b/i;
 // "I will get its details for you": a promise instead of the tool call.
 const PROMISE = /\bi('ll| will| am going to| can now)\s+(get|fetch|look|check|save|set|find|open|add|create|send|call|play|search|read)\b/i;
 const wordSet = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2));

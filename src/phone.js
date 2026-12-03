@@ -300,3 +300,27 @@ export function loadPhoneTools(box = toolbox) {
   box.removeGroup("phone");
   for (const t of PHONE_TOOLS) box.add(t);
 }
+
+// ------------------------------------------------------------------ quick commands
+// Short, plain phone commands run directly, with no model in between: faster, and a 4B model sometimes answers
+// "Closing the app" without calling the tool. Anything longer or with more detail goes to the model.
+const FILLER = /\b(optimus|hey|please|can you|could you|would you|will you|just|now|for me|the|my|this|that|current|currently|right)\b/gi;
+const MEDIA_APP = /\b(symfonium|audiobookshelf|audiobook|youtube music|youtube|spotify)\b/i;
+
+/** { tool, args, say } for a plain command, or null. */
+export function quickCommand(text) {
+  const raw = String(text).toLowerCase();
+  const app = raw.match(MEDIA_APP)?.[1];
+  const t = raw.replace(FILLER, " ").replace(MEDIA_APP, " ").replace(/\b(on|in|app|apps)\b/g, (m) => (m === "app" || m === "apps" ? " app " : " ")).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
+  if (t.split(" ").length > 4) return null;
+  const media = (action, say) => ({ tool: "media_control", args: { action, ...(app ? { app } : {}) }, say });
+  if (/^(close|exit|quit|leave|get out of|minimi[sz]e) (app|it)$|^(go )?home( screen)?$|^close$/.test(t)) return { tool: "screen_action", args: { action: "home" }, say: "Closed." };
+  if (/^(go )?back$/.test(t)) return { tool: "screen_action", args: { action: "back" }, say: "Done." };
+  if (/^(show )?recent( apps)?$/.test(t)) return { tool: "screen_action", args: { action: "recents" }, say: "Done." };
+  if (/^lock( phone| screen)?$/.test(t)) return { tool: "screen_action", args: { action: "lock" }, say: "Locked." };
+  if (/^(pause|stop)( music| song| video| audiobook| it| playing| playback)?$/.test(t)) return media(t.startsWith("stop") ? "stop" : "pause", "Paused.");
+  if (/^(resume|continue|unpause)( music| song| video| audiobook| it| playing)?$|^play$|^play (music|it|again|song|audiobook|video)$/.test(t)) return media("play", "Playing.");
+  if (/^(next|skip)( song| track| one| it| video| chapter)?$|^skip (this|song|track)$/.test(t)) return media("next", "Next.");
+  if (/^(previous|go back a|last|back a)( song| track| one| video| chapter)?$|^previous$/.test(t)) return media("previous", "Previous.");
+  return null;
+}
