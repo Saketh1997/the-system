@@ -38,6 +38,21 @@ CREATE TABLE IF NOT EXISTS session_turns (
 );
 CREATE INDEX IF NOT EXISTS session_turns_session ON session_turns(session_id);
 `);
+// Lesson mode: a card's teaching instructions, pinned to the session (src/optimus.js).
+try { db.exec("ALTER TABLE sessions ADD COLUMN lesson TEXT"); } catch {}
+
+export function setLesson(sessionId, text) { db.prepare("UPDATE sessions SET lesson = ? WHERE id = ?").run(text, sessionId); }
+export function getLesson(sessionId) { return db.prepare("SELECT lesson FROM sessions WHERE id = ?").get(sessionId)?.lesson || null; }
+
+/** The last task id fetched in this session (from the tool results stored with its turns), or null. */
+export function lastTaskId(sessionId) {
+  const rows = db.prepare("SELECT content FROM session_turns WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 6").all(sessionId);
+  for (const r of rows) {
+    const m = [...r.content.matchAll(/get_task: \{"id":(\d+)/g)].pop();
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
 
 /** "new session", "start over", "new conversation", "reset the chat", "fresh start". */
 export const NEW_SESSION = /\b(new|fresh|another) (session|conversation|chat|topic)\b|\bstart (over|fresh|a new (session|conversation|chat))\b|\b(reset|clear) (the |this |our )?(chat|conversation|session)\b|\bfresh start\b/i;

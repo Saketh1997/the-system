@@ -120,12 +120,12 @@ export async function findTasks(query = "", limit = 10) {
 }
 
 /** One task with its description (HTML stripped), by Vikunja id. */
-export async function getTask(id) {
+export async function getTask(id, max = 4000) {
   const t = await req("GET", `/tasks/${Number(id)}`);
   const text = String(t.description || "").replace(/<br\s*\/?>|<\/(p|li|h\d|div)>/gi, "\n").replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
     .replace(/\n{3,}/g, "\n\n").trim();
-  return { ...brief(t), description: text.slice(0, 4000) || "(no description)" };
+  return { ...brief(t), description: text.slice(0, max) || "(no description)" };
 }
 
 /** Marks a task done (or open again with done = false). Vikunja needs the whole task in the update. */

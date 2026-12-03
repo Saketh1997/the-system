@@ -12,7 +12,8 @@ import { CLAUDE_TOOLS } from "./tools.js";
 import { runQwen, extractJson } from "./qwen.js";
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
-import { sessionFor, sessionHistory, addTurn } from "./sessions.js";
+import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, lastTaskId } from "./sessions.js";
+import { getTask } from "./quests.js";
 
 const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
@@ -94,6 +95,12 @@ export function turnsFor(sessionId, text) {
   const now = wordSet(text);
   const same = (t) => { const w = wordSet(t); const hit = [...now].filter((x) => w.has(x)).length; return now.size > 0 && hit / Math.max(now.size, w.size) >= 0.7; };
   const msgs = sessionHistory(sessionId);
+  // Tool results stay only on the last 2 assistant turns: older ones bloat the prompt and a 4B model loses track.
+  let seen = 0;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role !== "assistant") continue;
+    if (++seen > 2) msgs[i] = { ...msgs[i], content: msgs[i].content.split("\n[Tool results this turn")[0] };
+  }
   const out = [];
   for (let i = 0; i < msgs.length; i++) {
     if (msgs[i].role === "user" && same(msgs[i].content)) { if (msgs[i + 1]?.role === "assistant") i++; continue; }
@@ -181,6 +188,35 @@ export function preCallsFor(text) {
   return q && q.split(" ").length <= 8 ? [{ name: "get_task", args: { query: q } }] : [];
 }
 
+// ------------------------------------------------------------------ lesson mode
+// Cards (Vikunja tasks) carry an "Optimus: how to teach this card" section. "Teach me" after fetching a card pins
+// that section to the session's instructions, so a long lesson stays on its steps instead of drifting.
+const TEACH = /\b(teach( me)?|lesson|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card)))\b/i;
+const STOP_LESSON = /\b(stop|end|finish|quit|pause) (the |this )?(lesson|class|tutoring|teaching)\b/i;
+const TEACH_MARK = "Optimus: how to teach this card";
+
+async function maybeStartLesson(session, text) {
+  if (STOP_LESSON.test(text)) { setLesson(session.id, null); return "stopped"; }
+  if (getLesson(session.id) || !TEACH.test(text)) return null;
+  const id = lastTaskId(session.id);
+  if (!id) return null;
+  const t = await getTask(id, 20000);
+  const i = t.description.indexOf(TEACH_MARK);
+  if (i < 0) return null;
+  setLesson(session.id, `CARD: ${t.title}\n\n${t.description.slice(i, i + 12000)}`);
+  return "started";
+}
+
+function lessonSystem(lesson) {
+  return `LESSON MODE. You are teaching Saketh this card now. Follow its teaching steps in order, one step per turn.
+Each turn:
+1. If he just answered or repeated something, judge it STRICTLY against the card's words and romaji. A wrong or garbled answer is wrong: say what was wrong in one short English line, give the right form, and ask him to say it again. Never call a wrong answer correct.
+2. Then give exactly ONE next step or question from the teaching steps, and wait.
+Keep track of which step you are on from the conversation. Never repeat your previous reply. Short replies (it is spoken). He can say "stop the lesson" to end it.
+
+${lesson}`;
+}
+
 let busy = Promise.resolve();
 
 // Runs one optimus turn. Calls are serialized so logs stay in order.
@@ -261,6 +297,14 @@ async function runOnce(userText, date, voice = false, phone = null) {
     addTurn(session.id, "assistant", reply);
     return { reply, logs: ["New session"], via: "Optimus" };
   }
+  const lessonState = await maybeStartLesson(session, userText).catch((e) => { console.error(`[optimus] lesson: ${e.message}`); return null; });
+  if (lessonState === "stopped") {
+    const reply = "Lesson stopped. Good work.";
+    store.addMessage("user", userText); store.addMessage("assistant", reply, ["Lesson"]);
+    addTurn(session.id, "user", userText); addTurn(session.id, "assistant", reply);
+    return { reply, logs: ["Lesson"], via: "Optimus" };
+  }
+  const lesson = getLesson(session.id);
   const history = turnsFor(session.id, userText);
   ctx.sessionId = session.id;
   // Plain phone commands ("close the app", "pause", "next song", "play music") run directly.
@@ -300,7 +344,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText) });
+      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText) });
       via = "Qwen 4B (local)";
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
@@ -314,7 +358,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
   if (!reply && ctx.writes === 0) {
     try {
       const earlier = history.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content}`).join("\n\n");
-      reply = await runClaude(earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n${prompt}` : prompt, ctx);
+      reply = await runClaude(`${lesson ? lessonSystem(lesson) + "\n\n" : ""}${earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n` : ""}${prompt}`, ctx);
       via = BACKEND === "qwen" ? "Claude (fallback)" : "Claude";
     } catch (e) {
       failures.push(`Claude: ${e.message}`);
@@ -329,6 +373,13 @@ async function runOnce(userText, date, voice = false, phone = null) {
     addTurn(session.id, "user", userText);
     addTurn(session.id, "assistant", reply + (ctx.toolNotes?.length ? `\n${NOTES_MARK} ${ctx.toolNotes.join("\n").slice(0, 3000)}]` : ""));
     return { reply, logs, via };
+  }
+  // Spoken turns: a short line instead of raw errors (the details stay in the server log and the chat history).
+  if (voice) {
+    const say = logs.length ? "I did part of that, then got stuck. Check the app for what was saved." : "Sorry, I got stuck on that. Say it another way, or say new session.";
+    console.error(`[optimus] failed: ${failures.join("; ")}`);
+    store.addMessage("assistant", `${say} (${failures.join("; ").slice(0, 300)})`, logs);
+    return { reply: say, logs, via: "error" };
   }
   // Tool writes that already happened stay; tell the user what was saved.
   const errText = `Optimus error: ${failures.join("; ") || "no reply"}.${logs.length ? " These entries were saved before the error." : ""}`;
