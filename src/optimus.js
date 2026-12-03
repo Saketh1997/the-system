@@ -9,7 +9,7 @@ import * as store from "./db.js";
 import * as xp from "./xp.js";
 import { toolbox, OLLAMA_URL } from "./toolbox.js";
 import { CLAUDE_TOOLS } from "./tools.js";
-import { runQwen } from "./qwen.js";
+import { runQwen, extractJson } from "./qwen.js";
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN } from "./phone.js";
 import { sessionFor, sessionHistory, addTurn } from "./sessions.js";
@@ -155,6 +155,21 @@ const VOICE_RULES = `SPOKEN CONVERSATION (this turn overrides HOW TO ANSWER)
 
 `;
 
+const NOTE_INTENT = /\b(save|put|add|keep|write|jot)\b[^.?!]*\b(notes?|note app|keep)\b|\b(write|jot) (it|that|this) down\b|\b(take|make) a note\b|^\s*(save|keep) (it|that|this)\b/i;
+
+async function saveNote(userText, history, ctx) {
+  const convo = history.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content}`).join("\n\n").slice(-20000);
+  const j = await extractJson([
+    { role: "system", content: 'You pick what Saketh wants saved as a note. Reply with JSON only: {"title": short title, "text": the full note text}. When he refers to something from the conversation (a task description, a list, an answer), copy the FULL text from the tool results or replies verbatim, not a summary. When he dictates a note, use his words. If nothing to save is clear, reply {"title": "", "text": ""}.' },
+    { role: "user", content: `CONVERSATION\n${convo || "(none)"}\n\nHIS REQUEST\n${userText}` },
+  ], AbortSignal.timeout(120000));
+  const text = String(j.text || "").trim();
+  if (!text) return null;
+  const r = await toolbox.call("take_note", { text, title: String(j.title || "").slice(0, 80) || undefined }, ctx);
+  if (!r.ok) return `I couldn't save the note. ${r.text.replace(/^take_note failed: /, "")}`;
+  return `Saved to your notes${j.title ? `: ${j.title}` : ""}.`;
+}
+
 let busy = Promise.resolve();
 
 // Runs one optimus turn. Calls are serialized so logs stay in order.
@@ -206,7 +221,9 @@ async function runClaude(prompt, ctx) {
       },
     })) {
       if (msg.type === "result") {
-        if (msg.subtype === "success") reply = msg.result;
+        // A usage limit comes back as a "successful" result text; it is not an answer.
+        if (msg.subtype === "success" && /\b(hit your (weekly|daily|usage|session) limit|usage limit reached|rate limit)/i.test(msg.result || "")) failure = `Claude: ${msg.result}`;
+        else if (msg.subtype === "success") reply = msg.result;
         else failure = `Claude stopped: ${msg.subtype}`;
       }
     }
@@ -235,6 +252,19 @@ async function runOnce(userText, date, voice = false, phone = null) {
   }
   const history = turnsFor(session.id, userText);
   ctx.sessionId = session.id;
+  // "Save it / save that to my notes / write it down": the small model won't reliably call take_note, so the
+  // server does it: the model only picks what to save (JSON), which it does well.
+  if (phone && BACKEND === "qwen" && NOTE_INTENT.test(userText) && offerable(toolbox.get("take_note"), ctx)) {
+    const saved = await saveNote(userText, history, ctx).catch((e) => { console.error(`[optimus] note shortcut: ${e.message}`); return null; });
+    if (saved) {
+      logs.push("Qwen 4B (local)");
+      store.addMessage("user", userText);
+      store.addMessage("assistant", saved, logs);
+      addTurn(session.id, "user", userText);
+      addTurn(session.id, "assistant", saved);
+      return { reply: saved, logs, via: "Qwen 4B (local)" };
+    }
+  }
   const prompt = contextBlock(date, userText, voice, await isFitness(userText));
   let reply = null;
   let via = null;

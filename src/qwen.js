@@ -32,6 +32,18 @@ async function chat(messages, tools, signal, numPredict = 1500) {
   return res.json();
 }
 
+/** One JSON answer from the model (Ollama format: "json"), for small extraction jobs it does reliably. */
+export async function extractJson(messages, signal) {
+  const res = await fetch(`${OLLAMA_URL}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: QWEN_MODEL, messages, stream: false, think: false, keep_alive: -1, format: "json", options: { temperature: 0, num_predict: 2500 } }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Ollama ${res.status}`);
+  return JSON.parse((await res.json()).message?.content || "{}");
+}
+
 /** Tool calls the model wrote as text instead of structured calls (happens now and then with small models). */
 export function textToolCalls(content) {
   const calls = [];
