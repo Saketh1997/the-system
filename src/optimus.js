@@ -39,7 +39,7 @@ function systemPrompt() {
   return `You are Optimus, Saketh's personal assistant. You help with anything he asks: questions, teaching (languages, concepts), his tasks, his phone, his study tablet, the web, and his fitness tracking in The System, his tracker app that turns his life into an RPG (XP, levels, skills, and the attributes STR, DEX, INT, WIS, END). You are also his fat loss and training expert. He talks to you by voice (he wakes you by saying "Optimus"), so his message is a speech transcript and can contain recognition errors; read it for meaning.
 
 WHAT TO DO
-0. Do exactly what his NEW MESSAGE asks, nothing else. Earlier chat is background only: never redo an earlier request, never log again what is already in today's log, never call or message anyone he did not just ask for.
+0. Do exactly what his NEW MESSAGE asks, nothing else. Never repeat an earlier reply: if he asks again, call the tools again. Earlier chat is background only: never redo an earlier request, never log again what is already in today's log, never call or message anyone he did not just ask for.
 1. If he reports food, drinks, lifts, cardio, steps, weight, waist or sleep, log every item with the tools FIRST. Estimate calories and protein with the reference values in the plan. If an amount is unclear, log your best estimate and say the assumption in one short line.
 1b. Runs: log_body with run_mi and run_min. Study, reading, meditation or other skill work he did: log_activity. A test result (push ups max, 100 m sprint, plank): record_test.
 1c. Tasks (Vikunja quests): to get, show or read a task (for example "get JA-CARD-00"), call get_task with query set to its code or words, and tell him what it says. Never complete a task he only asked to see. When he says he finished something (a workout, a chore, study, any to-do), call find_tasks with its key words. If one open task clearly matches, complete_task it. If two or more could match, or none clearly does, ask which one (name them briefly); never guess. Workouts: log the sets or run AND complete the matching workout quest if there is one. Say which task you closed. If he says it was the wrong one, reopen_task it.
@@ -84,14 +84,28 @@ async function isFitness(text) {
   } catch { return false; }
 }
 
+// When he asks again what he asked a moment ago, the old exchange (often a failure) is left out: a small model
+// would copy its old reply instead of calling the tools again.
+const wordSet = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 1));
+function history(n, text) {
+  const now = wordSet(text);
+  const same = (t) => { const w = wordSet(t); const hit = [...now].filter((x) => w.has(x)).length; return now.size > 0 && hit / Math.max(now.size, w.size) >= 0.7; };
+  const msgs = store.recentMessages(n);
+  const out = [];
+  for (let i = 0; i < msgs.length; i++) {
+    if (msgs[i].role === "user" && same(msgs[i].content)) { if (msgs[i + 1]?.role === "assistant") i++; continue; }
+    out.push(msgs[i]);
+  }
+  return out.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${forHistory(m)}`).join("\n\n") || "(no earlier messages)";
+}
+
 // Old replies end in "Next action: ..." lines; a small model copies them into every reply, so they are cut here.
 const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, "")).slice(0, 300);
 
 function contextBlock(date, text, voice = false, fitness = true) {
   if (!fitness) {
     const st = xp.status(0);
-    const msgs = store.recentMessages(4);
-    const chat = msgs.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${forHistory(m)}`).join("\n\n") || "(no earlier messages)";
+    const chat = history(6, text);
     return `TODAY: ${weekday(date)} ${date}.
 STATUS: Level ${st.level} (${st.rank}). (His food and training log is left out: this message is not about fitness. Do not mention calories, protein or weight.)
 
@@ -103,13 +117,12 @@ ${text}`;
   }
   const day = store.getDay(date);
   const hist = store.summary(shiftDate(date, -14), shiftDate(date, -1));
-  const msgs = store.recentMessages(6);
   const foods = day.foods.map((f) => `  #${f.id} ${f.name}: ${Math.round(f.kcal)} kcal, ${Math.round(f.protein)} g`).join("\n") || "  (none)";
   const sets = day.sets.map((s) => `  #${s.id} ${s.exercise} ${s.reps} x ${s.weight} lb${s.split ? ` (day ${s.split})` : ""}`).join("\n") || "  (none)";
   const b = day.body;
   const body = ["weight", "waist", "steps", "cardio_min", "sleep_h", "run_mi", "run_min"].filter((k) => b[k] != null).map((k) => `${k} ${b[k]}`).join(", ") || "(none)";
   const histRows = hist.map((r) => `  ${r.date} | ${r.kcal ?? "-"} kcal | ${r.protein ?? "-"} g | wt ${r.weight ?? "-"} | waist ${r.waist ?? "-"} | ${r.sets} sets`).join("\n") || "  (no data yet)";
-  const chat = msgs.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${forHistory(m)}`).join("\n\n") || "(no earlier messages)";
+  const chat = history(6, text);
 
   const st = xp.status(0);
   const at = xp.attributes().map((a) => `${a.short} ${Math.round(a.score * 100) / 10}`).join(", ") + " (x10 scale, as the app shows)";
