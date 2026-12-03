@@ -287,7 +287,7 @@ export const PHONE_TOOLS = [
     ...P, name: "calendar_add", write: true,
     description: "Add an event to Saketh's calendar. calendar: google, outlook or notion; omit for his default. Use local times.",
     examples: ["add dentist on Friday at 3 pm", "put gym at 6 tomorrow on my calendar", "schedule a call with Priya Monday 10 to 10:30 on outlook"],
-    params: { title: z.string(), start: isoTime, end: isoTime.optional(), calendar: z.enum(["google", "outlook", "notion"]).optional() },
+    params: { title: z.string(), start: isoTime, end: isoTime.optional().describe("Only if he gave an end time or a length; omit otherwise (1 hour is used)"), calendar: z.enum(["google", "outlook", "notion"]).optional() },
     run: async (a, ctx) => {
       if (pickCalendar(a, ctx) === "notion") { const r = await notionAdd(a); ctx.logs?.push(`Calendar: ${a.title}`); return r; }
       return viaPhone("calendar_add", (x) => ({ ...x, calendar: pickCalendar(x, ctx) }))(a, ctx);
