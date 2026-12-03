@@ -77,7 +77,7 @@ export function failureContent(name, text) {
 }
 
 // A reply that says something was done ("Task saved", "Alarm set") when no tool succeeded this turn.
-const CLAIM = /\b(saved|created|added|logged|sent|marked|completed|scheduled|deleted|removed|booked|opened|opening|started|starting|playing|paused|pausing|resumed|resuming|stopped|stopping|skipped|skipping|closed|closing|calling|locked|turned (on|off)|is now (active|playing|open|closed|paused)|set (an?|the|your)|i('ve| have) (set|saved|made|added|opened|closed))\b/i;
+const CLAIM = /\bi('ve| have| just)?\s+(\w+\s)?(saved|created|added|logged|sent|marked|completed|scheduled|deleted|removed|booked|opened|started|set|closed|paused|stopped|turned)\b|^\s*(saved|added|created|logged|done|set|sent|opened|closed|playing|paused|closing|opening|calling|scheduled|booked)\b|\b(is|are|was|were|has been|have been) (now )?(saved|created|added|set|logged|sent|scheduled|booked|opened|closed|playing|paused|stopped|completed|marked)\b/i;
 // "I will get its details for you": a promise instead of the tool call.
 const PROMISE = /\bi('ll| will| am going to| can now)\s+(get|fetch|look|check|save|set|find|open|add|create|send|call|play|search|read)\b|^\s*(fetching|getting|looking up|checking|searching|retrieving|pulling up|loading|finding)\b/i;
 const wordSet = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2));
@@ -156,7 +156,7 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
         nudged = true;
         ctx.nudged = why.slice(0, 40);
         add("take_note");
-        messages.push({ role: "user", content: `(System check, not from Saketh) ${why}` });
+        messages.push({ role: "user", content: `(Automatic check, not from Saketh. Do not mention this check or tools in your reply; just do it and answer him.) ${why}` });
         continue;
       }
       return reply;

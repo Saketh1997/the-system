@@ -37,3 +37,9 @@ test("the repeat check ignores the tool results stored after the earlier reply",
 test("'Fetching task ...' with no tool call is a promise, not an answer", () => {
   assert.match(checkReply("Fetching task JA-CARD-00.", { calls: [] }, []), /will do it/);
 });
+
+test("reporting his log is not a claimed action", () => {
+  assert.equal(checkReply("You logged 890 kcal and 88 g protein today. About 1,300 left.", { calls: [] }, []), null);
+  assert.match(checkReply("The dentist appointment is added to your calendar.", { calls: [] }, []), /no tool/);
+  assert.match(checkReply("I have saved it to your notes.", { calls: [] }, []), /no tool/);
+});
