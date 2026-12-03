@@ -12,6 +12,7 @@ import { CLAUDE_TOOLS } from "./tools.js";
 import { runQwen } from "./qwen.js";
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN } from "./phone.js";
+import { sessionFor, sessionHistory, addTurn } from "./sessions.js";
 
 const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
@@ -39,7 +40,7 @@ function systemPrompt() {
   return `You are Optimus, Saketh's personal assistant. You help with anything he asks: questions, teaching (languages, concepts), his tasks, his phone, his study tablet, the web, and his fitness tracking in The System, his tracker app that turns his life into an RPG (XP, levels, skills, and the attributes STR, DEX, INT, WIS, END). You are also his fat loss and training expert. He talks to you by voice (he wakes you by saying "Optimus"), so his message is a speech transcript and can contain recognition errors; read it for meaning.
 
 WHAT TO DO
-0. Do exactly what his NEW MESSAGE asks, nothing else. Never repeat an earlier reply: if he asks again, call the tools again. Earlier chat is background only: never redo an earlier request, never log again what is already in today's log, never call or message anyone he did not just ask for.
+0. Do exactly what his NEW MESSAGE asks, nothing else. The earlier messages are this conversation: use them to understand follow ups ("that", "it", "the next one", "what did you say"). But never redo an earlier request, never log again what is already in today's log, never call or message anyone he did not just ask for, and never repeat an earlier reply word for word: if he asks again, call the tools again. For conversations older than this one, use search_conversations or list_conversations.
 1. If he reports food, drinks, lifts, cardio, steps, weight, waist or sleep, log every item with the tools FIRST. Estimate calories and protein with the reference values in the plan. If an amount is unclear, log your best estimate and say the assumption in one short line.
 1b. Runs: log_body with run_mi and run_min. Study, reading, meditation or other skill work he did: log_activity. A test result (push ups max, 100 m sprint, plank): record_test.
 1c. Tasks (Vikunja quests): to get, show or read a task (for example "get JA-CARD-00"), call get_task with query set to its code or words, and tell him what it says. Never complete a task he only asked to see. When he says he finished something (a workout, a chore, study, any to-do), call find_tasks with its key words. If one open task clearly matches, complete_task it. If two or more could match, or none clearly does, ask which one (name them briefly); never guess. Workouts: log the sets or run AND complete the matching workout quest if there is one. Say which task you closed. If he says it was the wrong one, reopen_task it.
@@ -84,33 +85,29 @@ async function isFitness(text) {
   } catch { return false; }
 }
 
-// When he asks again what he asked a moment ago, the old exchange (often a failure) is left out: a small model
-// would copy its old reply instead of calling the tools again.
+// This session's earlier turns as chat messages. When he asks again what he asked a moment ago, that old
+// exchange (often a failure) is left out: a small model would copy its old reply instead of calling the tools again.
 const wordSet = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 1));
-function history(n, text) {
+export function turnsFor(sessionId, text) {
   const now = wordSet(text);
   const same = (t) => { const w = wordSet(t); const hit = [...now].filter((x) => w.has(x)).length; return now.size > 0 && hit / Math.max(now.size, w.size) >= 0.7; };
-  const msgs = store.recentMessages(n);
+  const msgs = sessionHistory(sessionId);
   const out = [];
   for (let i = 0; i < msgs.length; i++) {
     if (msgs[i].role === "user" && same(msgs[i].content)) { if (msgs[i + 1]?.role === "assistant") i++; continue; }
-    out.push(msgs[i]);
+    out.push({ role: msgs[i].role, content: forHistory(msgs[i]) });
   }
-  return out.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${forHistory(m)}`).join("\n\n") || "(no earlier messages)";
+  return out;
 }
 
 // Old replies end in "Next action: ..." lines; a small model copies them into every reply, so they are cut here.
-const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, "")).slice(0, 300);
+const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, "")).slice(0, 1200);
 
 function contextBlock(date, text, voice = false, fitness = true) {
   if (!fitness) {
     const st = xp.status(0);
-    const chat = history(6, text);
     return `TODAY: ${weekday(date)} ${date}.
 STATUS: Level ${st.level} (${st.rank}). (His food and training log is left out: this message is not about fitness. Do not mention calories, protein or weight.)
-
-RECENT CHAT (background only)
-${chat}
 
 ${voice ? VOICE_RULES : ""}NEW MESSAGE FROM SAKETH
 ${text}`;
@@ -122,7 +119,6 @@ ${text}`;
   const b = day.body;
   const body = ["weight", "waist", "steps", "cardio_min", "sleep_h", "run_mi", "run_min"].filter((k) => b[k] != null).map((k) => `${k} ${b[k]}`).join(", ") || "(none)";
   const histRows = hist.map((r) => `  ${r.date} | ${r.kcal ?? "-"} kcal | ${r.protein ?? "-"} g | wt ${r.weight ?? "-"} | waist ${r.waist ?? "-"} | ${r.sets} sets`).join("\n") || "  (no data yet)";
-  const chat = history(6, text);
 
   const st = xp.status(0);
   const at = xp.attributes().map((a) => `${a.short} ${Math.round(a.score * 100) / 10}`).join(", ") + " (x10 scale, as the app shows)";
@@ -139,9 +135,6 @@ Body: ${body}
 
 LAST 14 DAYS (date | kcal | protein | weight | waist | sets)
 ${histRows}
-
-RECENT CHAT (background only)
-${chat}
 
 ${voice ? VOICE_RULES : ""}NEW MESSAGE FROM SAKETH
 ${text}`;
@@ -225,6 +218,18 @@ async function runOnce(userText, date, voice = false, phone = null) {
   store.assertDate(date);
   const logs = [];
   const ctx = { date, logs, writes: 0, phone, userText };
+  // Sessions (src/sessions.js): a new one after 15 idle minutes or when he asks; earlier turns go in as real chat.
+  const { session, onlyReset } = sessionFor(userText);
+  if (onlyReset) {
+    const reply = "New session started. What do you need?";
+    store.addMessage("user", userText);
+    store.addMessage("assistant", reply, ["New session"]);
+    addTurn(session.id, "user", userText);
+    addTurn(session.id, "assistant", reply);
+    return { reply, logs: ["New session"], via: "Optimus" };
+  }
+  const history = turnsFor(session.id, userText);
+  ctx.sessionId = session.id;
   const prompt = contextBlock(date, userText, voice, await isFitness(userText));
   let reply = null;
   let via = null;
@@ -234,7 +239,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: systemPrompt(), prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice });
+      reply = await runQwen({ system: systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice });
       via = "Qwen 4B (local)";
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
@@ -247,7 +252,8 @@ async function runOnce(userText, date, voice = false, phone = null) {
   // Claude only when nothing was written yet, so a half-done local turn is never logged twice.
   if (!reply && ctx.writes === 0) {
     try {
-      reply = await runClaude(prompt, ctx);
+      const earlier = history.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content}`).join("\n\n");
+      reply = await runClaude(earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n${prompt}` : prompt, ctx);
       via = BACKEND === "qwen" ? "Claude (fallback)" : "Claude";
     } catch (e) {
       failures.push(`Claude: ${e.message}`);
@@ -259,6 +265,8 @@ async function runOnce(userText, date, voice = false, phone = null) {
   if (reply) {
     logs.push(via);
     store.addMessage("assistant", reply, logs);
+    addTurn(session.id, "user", userText);
+    addTurn(session.id, "assistant", reply);
     return { reply, logs, via };
   }
   // Tool writes that already happened stay; tell the user what was saved.

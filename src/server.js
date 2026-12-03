@@ -7,6 +7,7 @@ import * as store from "./db.js";
 import * as xp from "./xp.js";
 import { ask, today, shiftDate } from "./optimus.js";
 import { PhoneTurn, loadPhoneTools } from "./phone.js";
+import { loadSessionTools } from "./sessions.js";
 import { priorityQuests } from "./quests.js";
 import { toolbox, mcpRoute, warmModels } from "./toolbox.js";
 import { QWEN_MODEL } from "./qwen.js";
@@ -212,6 +213,7 @@ app.get("/api/export", wrap((_req, res) => {
 app.use(express.static(path.join(here, "..", "public"), { maxAge: "1h", index: "index.html" }));
 
 loadPhoneTools(toolbox);
+loadSessionTools(toolbox);
 loadPaperDesk(toolbox);
 const warm = () => warmModels(QWEN_MODEL).catch((e) => console.error(`[ollama] warm up: ${e.message}`));
 warm().then(() => toolbox.index()).then(() => console.log(`[toolbox] ${toolbox.list().length} tools indexed`), (e) => console.error(`[toolbox] index: ${e.message}`));

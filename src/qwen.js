@@ -64,7 +64,7 @@ export function failureContent(name, text) {
   });
 }
 
-export async function runQwen({ system, prompt, query, box, ctx, signal, core, voice = false }) {
+export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false }) {
   if (!OLLAMA_URL) throw new Error("OLLAMA_URL is not set.");
   const active = new Map();
   const add = (name) => {
@@ -79,7 +79,8 @@ export async function runQwen({ system, prompt, query, box, ctx, signal, core, v
   ctx.calls = [];
 
   // Qwen3's soft switch: /no_think keeps it from reasoning out loud (seconds instead of a minute per reply).
-  const messages = [{ role: "system", content: system }, { role: "user", content: THINK ? prompt : `${prompt}\n/no_think` }];
+  // Earlier turns of this session (src/sessions.js) as real chat, then this message with today's context.
+  const messages = [{ role: "system", content: system }, ...history, { role: "user", content: THINK ? prompt : `${prompt}\n/no_think` }];
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const tools = [FIND_TOOL, ...[...active.values()].map((e) => box.ollamaTool(e))];
     // Voice replies are short; tool calls fit well under this too.

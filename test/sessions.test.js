@@ -1,0 +1,39 @@
+// Sessions: a new one after 15 idle minutes or on request; turns kept in SQLite and a text file; search finds them.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sessions-test-"));
+process.env.DATA_DIR = dir;
+const S = await import("../src/sessions.js");
+
+test("same session within 15 minutes, a new one after, or when asked", () => {
+  const t0 = new Date("2026-12-02T20:00:00Z");
+  const a = S.sessionFor("teach me Japanese", t0);
+  S.addTurn(a.session.id, "user", "teach me Japanese", t0);
+  S.addTurn(a.session.id, "assistant", "Konnichiwa means hello.", t0);
+  const b = S.sessionFor("what was that word again", new Date(t0.getTime() + 10 * 60000));
+  assert.equal(b.session.id, a.session.id);
+  assert.equal(b.fresh, false);
+  assert.deepEqual(S.sessionHistory(a.session.id).map((m) => m.role), ["user", "assistant"]);
+  S.addTurn(b.session.id, "user", "what was that word again", new Date(t0.getTime() + 10 * 60000));
+  const c = S.sessionFor("hello", new Date(t0.getTime() + 26 * 60000));
+  assert.notEqual(c.session.id, a.session.id);
+  const d = S.sessionFor("start a new conversation", new Date(t0.getTime() + 27 * 60000));
+  assert.notEqual(d.session.id, c.session.id);
+  assert.equal(d.onlyReset, true);
+  assert.equal(S.sessionFor("new session, what's the weather in Boston", new Date(t0.getTime() + 28 * 60000)).onlyReset, false);
+});
+
+test("conversations are text files and can be searched and read", () => {
+  const hits = S.searchSessions("japanese");
+  assert.ok(hits.length >= 1);
+  assert.match(hits[0].line, /Japanese/);
+  const text = S.readSession(hits[0].session);
+  assert.match(text, /Saketh: teach me Japanese/);
+  assert.match(text, /Optimus: Konnichiwa/);
+  assert.ok(fs.readdirSync(path.join(dir, "conversations")).some((f) => f.endsWith(".txt")));
+  assert.ok(S.listSessions({ days: 3650 }).length >= 1);
+});
