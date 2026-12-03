@@ -136,7 +136,9 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const tools = [FIND_TOOL, ...[...active.values()].map((e) => box.ollamaTool(e))];
     // Voice replies are short; tool calls fit well under this too.
-    const out = await chat(messages, tools, signal, voice ? 400 : 1500);
+    // With thinking on, the reasoning counts toward this limit too, so it is much higher.
+    const out = await chat(messages, tools, signal, THINK ? 3000 : voice ? 400 : 1500);
+    if (out.message?.thinking) ctx.thoughtTokens = (ctx.thoughtTokens || 0) + Math.round(out.message.thinking.length / 4);
     const msg = out.message || {};
     ctx.promptTokens = Math.max(ctx.promptTokens || 0, out.prompt_eval_count || 0);
     const calls = msg.tool_calls?.length ? msg.tool_calls : textToolCalls(msg.content);
