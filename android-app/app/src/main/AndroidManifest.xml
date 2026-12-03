@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Optimus popup: a small card over other apps during a conversation -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- one short buzz when the Lift rest timer ends -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
@@ -69,6 +71,27 @@
             android:name=".OptimusService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Optimus as the phone's digital assistant (assist gesture starts a conversation) -->
+        <service
+            android:name=".OptimusAssistService"
+            android:label="Optimus"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:exported="true">
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/optimus_assistant" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".OptimusSessionService"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:exported="true" />
+        <service android:name=".OptimusStubRecognizer" android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
 
         <receiver android:name=".SystemWidgetReceiver" android:exported="true" android:label="The System">
             <intent-filter>

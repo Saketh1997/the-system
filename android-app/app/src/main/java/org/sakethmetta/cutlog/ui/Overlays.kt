@@ -109,6 +109,7 @@ data class SettingsActions(
     val onCalm: (Boolean) -> Unit = {},
     val onAddWidget: () -> Unit,
     val onVoiceTest: () -> Unit = {},
+    val onPickFace: () -> Unit = {},
 )
 
 /** Conversation voice: download the natural voice once, pick a voice and speed. Saved as soon as it is changed. */
@@ -176,6 +177,44 @@ private fun OptimusVoiceSettings(vm: AppVM) {
     if (mic) SysToggle("Wake word through the headset", "Hears \"Optimus\" from the headset too, but keeps it in call mode all the time: music stays at call quality and the headset battery drains faster.", wakeHs) { wakeHs = it; p.headsetWake = it; restart() }
 }
 
+/**
+ * The popup over other apps, its picture, and Optimus as the phone's assistant. The two switches live in Android
+ * Settings; these rows show whether they are on and open the right page (re-checked when the app comes back).
+ */
+@Composable
+private fun OptimusPopupSettings(onPickFace: () -> Unit) {
+    val ctx = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { tick++; onPauseOrDispose {} }
+    val overlay = remember(tick) { android.provider.Settings.canDrawOverlays(ctx) }
+    val assistant = remember(tick) {
+        val r = ctx.getSystemService(android.app.role.RoleManager::class.java)
+        r != null && r.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)
+    }
+    val open = { action: String, pkg: Boolean ->
+        val i = android.content.Intent(action).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (pkg) i.data = android.net.Uri.parse("package:${ctx.packageName}")
+        runCatching { ctx.startActivity(i) }.onFailure {
+            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        Unit
+    }
+    Spacer(Modifier.height(6.dp))
+    Text("OPTIMUS POPUP", style = label, color = Sys.dim)
+    SysToggle("Popup over other apps", if (overlay) "A small card shows while Optimus listens and talks" else "Off: tap to allow \"Display over other apps\" for The System", overlay) {
+        open(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, true)
+    }
+    SysToggle("Optimus as phone assistant", if (assistant) "Hold power/home or swipe up from a corner to talk" else "Off: tap, then pick The System as the digital assistant app", assistant) {
+        open(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS, false)
+    }
+    Spacer(Modifier.height(4.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SysButton("Popup picture", Modifier.weight(1f), primary = false) { onPickFace() }
+        SysButton("Default picture", Modifier.weight(1f), primary = false) { org.sakethmetta.cutlog.OptimusFace.clear(ctx) }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions, onClose: () -> Unit) {
@@ -206,6 +245,7 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
                     NaturalVoiceSettings(vm, actions.onVoiceTest)
                     Spacer(Modifier.height(8.dp))
                     OptimusVoiceSettings(vm)
+                    OptimusPopupSettings(actions.onPickFace)
                     SysToggle("See-through", "Show your wallpaper behind the System windows", see) { see = it; actions.onSeeThrough(it) }
                     SysToggle("Calm mode", "No animation: popups and messages appear and go without moving", calm) { calm = it; actions.onCalm(it) }
                     SysToggle("Open in display mode", "For a spare phone used as an always-on status screen", disp) { disp = it }

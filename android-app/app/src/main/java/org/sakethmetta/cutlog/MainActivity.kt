@@ -145,6 +145,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val face = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.toast = if (OptimusFace.save(this, uri)) "Popup picture set" else "Couldn't read that picture"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -175,6 +179,19 @@ class MainActivity : ComponentActivity() {
             } }
         }
         if (display) showDisplay(true)
+        talkFrom(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        talkFrom(intent)
+    }
+
+    /** Opened by the assistant gesture when Android wouldn't start Optimus from the background. */
+    private fun talkFrom(i: Intent?) {
+        if (i?.getBooleanExtra(EXTRA_TALK, false) != true) return
+        i.removeExtra(EXTRA_TALK)
+        if (!OptimusLive.inConversation) withMic { OptimusService.send(this, OptimusService.ACTION_TALK) }
     }
 
     override fun onResume() {
@@ -254,6 +271,7 @@ class MainActivity : ComponentActivity() {
                 onSeeThrough = { seeThrough = it; vm.prefs.seeThrough = it; applySeeThrough() },
                 onCalm = { calm = it; vm.prefs.calm = it },
                 onAddWidget = { pinWidget() },
+                onPickFace = { face.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onVoiceTest = { current?.stop(); current = talker().also { it.speak("Hello Saketh. This is Optimus, speaking from the phone. Ready when you are.") {} } },
             ),
         ) { settings = false }
@@ -324,4 +342,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object { const val EXTRA_TALK = "optimus_talk" }
 }

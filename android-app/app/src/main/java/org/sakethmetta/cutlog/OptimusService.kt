@@ -37,6 +37,9 @@ object OptimusLive {
     var state by mutableStateOf("off")
     /** What the recognizer hears right now. */
     var heard by mutableStateOf("")
+    /** The last full sentence heard, and Optimus's last reply (for the popup). */
+    var lastHeard = ""
+    var reply = ""
     /** Counts finished turns, so the app reloads messages and shows the XP popup. */
     var turns by mutableIntStateOf(0)
     var lastDing: JSONObject? = null
@@ -60,7 +63,10 @@ class OptimusService : Service() {
     private val wake by lazy { WakeWord(this) { onWake() } }
     private val headset by lazy { Headset(this) }
     private val voice by lazy {
-        Voice(this, { prefs.lang }, onText = { OptimusLive.heard = it }, onDone = ::onTurn, onListening = {})
+        Voice(this, { prefs.lang }, onText = { OptimusLive.heard = it; popup.update() }, onDone = ::onTurn, onListening = {})
+    }
+    private val popup by lazy {
+        OptimusPopup(this, onInterrupt = { if (OptimusLive.state == "speaking") { current?.stop(); listen() } }, onEnd = { endConversation() })
     }
     private val speaker by lazy { Speaker(this) { prefs.lang } }
     private var natural: NaturalSpeaker? = null
@@ -151,6 +157,7 @@ class OptimusService : Service() {
                 val said = text.trim()
                 if (said.isBlank()) { listen(); return }
                 if (ENDINGS.matches(said)) { endConversation(); return }
+                OptimusLive.lastHeard = said
                 think(said)
             }
             "quiet", "stopped" -> endConversation()
@@ -176,6 +183,7 @@ class OptimusService : Service() {
             if (OptimusLive.state != "thinking") return@launch // ended while waiting
             if (reply == null) { listen(); return@launch }
             OptimusLive.state = "speaking"
+            OptimusLive.reply = reply
             notifyState()
             current = talker().also { it.speak(reply) { if (OptimusLive.state == "speaking") listen() } }
         }
@@ -189,6 +197,7 @@ class OptimusService : Service() {
         OptimusLive.heard = ""
         if (error != null) OptimusLive.error = error
         OptimusLive.state = "off"
+        popup.hide()
         idle()
     }
 
@@ -201,6 +210,7 @@ class OptimusService : Service() {
     }
 
     override fun onDestroy() {
+        popup.hide()
         wake.release()
         voice.release()
         speaker.release()
@@ -225,14 +235,19 @@ class OptimusService : Service() {
     }
 
     private fun notifyState() {
+        popup.update()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         getSystemService(NotificationManager::class.java).notify(NOTE_ID, notification())
     }
 
     private fun notification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Optimus", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Shown while Optimus listens for its name or is in a conversation"
+        // Minimal: no status-bar icon, no banner, folded at the bottom of the shade. Android requires a notification
+        // for a service that uses the microphone in the background, so this is as quiet as it can be. (3.3's channel
+        // "optimus" was LOW; a channel's importance can't be lowered in code, so it is replaced.)
+        nm.deleteNotificationChannel("optimus")
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Optimus", NotificationManager.IMPORTANCE_MIN).apply {
+            description = "Required by Android while Optimus listens for its name. Kept minimal: the popup shows conversations."
             setShowBadge(false)
         })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
@@ -250,6 +265,8 @@ class OptimusService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (OptimusLive.inConversation) b.addAction(0, "End", pending(ACTION_END, 1))
@@ -267,7 +284,7 @@ class OptimusService : Service() {
         const val ACTION_WAKE_ON = "optimus.WAKE_ON"
         const val ACTION_WAKE_OFF = "optimus.WAKE_OFF"
         const val ACTION_WAKE_RESTART = "optimus.WAKE_RESTART"
-        private const val CHANNEL = "optimus"
+        private const val CHANNEL = "optimus_min"
         private const val NOTE_ID = 7
 
         /** Ends a conversation: "stop", "that's all", "goodbye", "thanks Optimus", "never mind". */
