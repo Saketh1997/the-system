@@ -312,6 +312,15 @@ export function quickCommand(text) {
   const raw = String(text).toLowerCase();
   const app = raw.match(MEDIA_APP)?.[1];
   const t = raw.replace(FILLER, " ").replace(MEDIA_APP, " ").replace(/\b(on|in|app|apps)\b/g, (m) => (m === "app" || m === "apps" ? " app " : " ")).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
+  // "play X", "play X on Symfonium", "put on X on YouTube": the thing to play is plain text, no model needed.
+  const lead = raw.replace(/^\s*(hey )?(optimus[,.]?\s+)?(please |can you |could you |would you )?/, "").replace(/[?.!]+$/, "").trim();
+  const play = lead.match(/^(?:play|put on|start playing|listen to)\s+(.+?)(?:\s+(?:on|in|from|using)\s+(symfonium|audiobookshelf|audiobooks?|youtube music|yt music|youtube|spotify))?(?:\s+please)?$/i);
+  if (play && !/^(music|it|again|something|a song|song|audiobook|video|the music|my music)$/i.test(play[1].trim())) {
+    const what = play[1].replace(/^(the )?(song|album|playlist|artist|video|book|audiobook) /i, "").trim();
+    const where = (play[2] || "").toLowerCase();
+    if (where === "youtube") return { tool: "play_youtube", args: { query: what }, say: `Playing ${what} on YouTube.` };
+    return { tool: "play_media", args: { query: what, app: where.startsWith("audiobook") ? "audiobookshelf" : where || "symfonium" }, say: `Playing ${what}.` };
+  }
   if (t.split(" ").length > 4) return null;
   const media = (action, say) => ({ tool: "media_control", args: { action, ...(app ? { app } : {}) }, say });
   if (/^(close|exit|quit|leave|get out of|minimi[sz]e) (app|it)$|^(go )?home( screen)?$|^close$/.test(t)) return { tool: "screen_action", args: { action: "home" }, say: "Closed." };
