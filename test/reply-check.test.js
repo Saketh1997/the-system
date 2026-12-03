@@ -28,3 +28,8 @@ test("a tool-results block the model writes itself is cut from the reply", () =>
 test("a promise without a tool call is retried", () => {
   assert.match(checkReply("The card mentioned is JA-F1-U1-L1. I will get its details for you.", { calls: [] }, []), /will do it/);
 });
+
+test("the repeat check ignores the tool results stored after the earlier reply", () => {
+  const h = [{ role: "assistant", content: prev + "\n[Tool results this turn, for follow ups: get_task: " + "x ".repeat(800) + "]" }];
+  assert.match(checkReply(prev, { calls: [] }, h), /repeated/);
+});

@@ -90,7 +90,8 @@ export function similar(a, b) {
 /** Why a final reply needs one more try, or null. Small models copy their last answer and claim actions they never took. */
 export function checkReply(reply, ctx, history) {
   const did = (ctx.calls || []).some((c) => c.ok && c.name !== "find_tool");
-  const last = [...history].reverse().find((m) => m.role === "assistant")?.content || "";
+  // Compare with the spoken part only, not the tool results stored after it.
+  const last = ([...history].reverse().find((m) => m.role === "assistant")?.content || "").split("[Tool results this turn")[0];
   if (!did && last && similar(reply, last) >= 0.8) {
     return "You repeated your previous answer word for word. He asked something new. Do what his last message asks now: call the right tool (get_task, take_note, find_tool...) or answer it directly. If you cannot, say so plainly.";
   }
