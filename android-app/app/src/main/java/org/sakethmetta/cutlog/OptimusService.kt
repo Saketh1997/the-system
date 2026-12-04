@@ -179,27 +179,57 @@ class OptimusService : Service() {
         beginConversation(chime = true)
     }
 
-    // ---- music: paused while Optimus listens and talks (like Google Assistant), back on when the conversation ends
+    // ---- music: turned down to MUSIC_LOW while Optimus listens and thinks, ducked under his voice while he talks,
+    // and put back where it was when the conversation ends (it no longer pauses).
     private var focus: android.media.AudioFocusRequest? = null
+    private var savedVolume = -1   // the music volume before we turned it down, or -1
+    private var loweredTo = -1     // what we set it to, so a change he makes himself is left alone
 
-    private fun holdAudio() {
-        if (focus != null) return
+    /** Listening/thinking: music keeps playing, just quietly, so the mic can still hear him. */
+    private fun quietAudio() {
+        dropFocus()
         val am = getSystemService(AudioManager::class.java)
-        val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setOnAudioFocusChangeListener { }
-            .build()
-        if (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+        val now = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (savedVolume < 0) savedVolume = now
+        val low = minOf(savedVolume, MUSIC_LOW)
+        if (now > low) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, low, 0) }
+        loweredTo = am.getStreamVolume(AudioManager.STREAM_MUSIC)
     }
 
-    private fun releaseAudio() {
+    /** Speaking: his voice shares the media volume, so the volume goes back up and the music is ducked under it. */
+    private fun duckAudio() {
+        if (focus == null) {
+            val am = getSystemService(AudioManager::class.java)
+            val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setOnAudioFocusChangeListener { }
+                .build()
+            if (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+        }
+        restoreVolume()
+    }
+
+    private fun restoreVolume() {
+        if (savedVolume < 0) return
+        val am = getSystemService(AudioManager::class.java)
+        // Only if it is still where we left it: if he turned it up or down meanwhile, keep his choice.
+        if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == loweredTo) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0) }
+        savedVolume = -1; loweredTo = -1
+    }
+
+    private fun dropFocus() {
         focus?.let { getSystemService(AudioManager::class.java).abandonAudioFocusRequest(it) }
         focus = null
     }
 
+    private fun releaseAudio() {
+        dropFocus()
+        restoreVolume()
+    }
+
     private fun beginConversation(chime: Boolean) {
-        holdAudio()
+        quietAudio()
         stopWake()
         OptimusLive.error = null
         OptimusLive.heard = ""
@@ -219,6 +249,7 @@ class OptimusService : Service() {
 
     private fun listen() {
         if (!voice.available()) { endConversation("No speech recognizer on this phone"); return }
+        quietAudio()
         OptimusLive.state = "listening"
         OptimusLive.heard = ""
         notifyState()
@@ -268,6 +299,7 @@ class OptimusService : Service() {
             OptimusLive.turns++
             if (OptimusLive.state != "thinking") return@launch // ended while waiting
             if (reply == null) { listen(); return@launch }
+            if (!leaves) duckAudio() else releaseAudio()
             OptimusLive.state = "speaking"
             OptimusLive.reply = reply
             notifyState()
@@ -377,6 +409,7 @@ class OptimusService : Service() {
         const val ACTION_WAKE_RESTART = "optimus.WAKE_RESTART"
         private const val CHANNEL = "optimus_min"
         private const val NOTE_ID = 7
+        private const val MUSIC_LOW = 4 // music volume (media steps) while Optimus listens
 
         /** Ends a conversation: "stop", "that's all", "goodbye", "thanks Optimus", "never mind". */
         val ENDINGS = Regex("""^\s*(ok(ay)?\s+)?(stop|that'?s (all|it)|good ?bye|bye|thanks?( you)?|never ?mind|cancel|go to sleep)([\s,]+optimus)?[\s.!]*$""", RegexOption.IGNORE_CASE)

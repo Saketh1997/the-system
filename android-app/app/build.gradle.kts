@@ -19,8 +19,8 @@ android {
         applicationId = "org.sakethmetta.cutlog"
         minSdk = 29
         targetSdk = 36
-        versionCode = 17
-        versionName = "3.6.3"
+        versionCode = 18
+        versionName = "3.6.4"
         buildConfigField("String", "SERVER_URL", "\"$defaultServer\"")
         // Kokoro (sherpa-onnx) ships native code for 4 ABIs; phones only need arm64 (keeps the APK ~15 MB smaller).
         ndk { abiFilters += listOf("arm64-v8a") }
