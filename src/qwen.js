@@ -104,7 +104,12 @@ export function checkReply(reply, ctx, history) {
   return null;
 }
 
-export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false, preCalls = [], allowRepeat = false }) {
+// Tools offered earlier in a session stay offered, in the same order (sticky). The tool list sits at the start of
+// the prompt, and Qwen 3.5 can only reuse its processed prompt when the start is unchanged: a different list per
+// message made every turn re-read the whole prompt (about 25 s for 9,000 tokens, measured 2026-12-03).
+const MAX_STICKY = Number(process.env.TOOL_STICKY_MAX || 12);
+
+export async function runQwen({ system, history = [], prompt, query, box, ctx, signal, core, voice = false, preCalls = [], allowRepeat = false, sticky = [], search = true }) {
   if (!OLLAMA_URL) throw new Error("OLLAMA_URL is not set.");
   const active = new Map();
   const add = (name) => {
@@ -114,7 +119,17 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
     for (const n of e.needs) add(n);
   };
   (core || box.list().filter((e) => e.core).map((e) => e.name)).forEach(add);
-  for (const h of await box.search(query, TOP_K)) add(h.entry.name);
+  const coreCount = active.size;
+  // In a lesson (search false) his answers are not requests: no new tools, the list stays as it is.
+  const hits = search ? (await box.search(query, TOP_K)).map((h) => h.entry.name) : [];
+  // Over the limit, the oldest sticky tools go first (the list changes this once, then is stable again).
+  const fresh = hits.filter((n) => !active.has(n) && !sticky.includes(n)).length;
+  const keep = sticky.filter((n) => !active.has(n));
+  while (keep.length && keep.length + fresh > MAX_STICKY) { const i = keep.findIndex((n) => !hits.includes(n)); if (i < 0) break; keep.splice(i, 1); }
+  keep.forEach(add);
+  hits.forEach(add);
+  ctx.coreCount = coreCount;
+  ctx.activeTools = () => [...active.keys()].slice(coreCount);
   ctx.offered = [...active.keys()];
   ctx.calls = [];
   ctx.toolNotes = [];
@@ -141,6 +156,9 @@ export async function runQwen({ system, history = [], prompt, query, box, ctx, s
     if (out.message?.thinking) ctx.thoughtTokens = (ctx.thoughtTokens || 0) + Math.round(out.message.thinking.length / 4);
     const msg = out.message || {};
     ctx.promptTokens = Math.max(ctx.promptTokens || 0, out.prompt_eval_count || 0);
+    // Seconds spent reading the prompt and writing, per turn: a high reading time means the prompt was not reused.
+    ctx.promptMs = (ctx.promptMs || 0) + Math.round((out.prompt_eval_duration || 0) / 1e6);
+    ctx.genMs = (ctx.genMs || 0) + Math.round((out.eval_duration || 0) / 1e6);
     const calls = msg.tool_calls?.length ? msg.tool_calls : textToolCalls(msg.content);
     messages.push({ role: "assistant", content: msg.content || "", ...(calls.length ? { tool_calls: calls } : {}) });
     if (!calls.length) {

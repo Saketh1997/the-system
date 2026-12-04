@@ -41,7 +41,10 @@ class Voice(
     private var quiet = 0
     private val maxQuietRestarts = 3
     private var turn = false
-    var turnPauseMs = 2500L
+    var turnPauseMs = 1500L
+    /** Language for this turn instead of the one from Settings (a language lesson: "ja-JP"), or null. */
+    var turnLang: String? = null
+    private fun language() = turnLang ?: lang()
     private val endTurn = Runnable { if (active && kept.isNotBlank()) finish("turn") }
     private val sendWord = Regex("""[\s,.]*\b(send|send it)[.!]?\s*$""", RegexOption.IGNORE_CASE)
 
@@ -94,13 +97,21 @@ class Voice(
         val r = rec ?: SpeechRecognizer.createSpeechRecognizer(ctx).also { it.setRecognitionListener(listener); rec = it }
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang())
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language())
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Ask for longer pauses before a stretch ends. Many recognizers ignore these; the restart loop covers that.
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
+            // In a conversation the turn should end soon after he stops; dictation keeps the long pauses.
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (turn) 1500L else 4000L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (turn) 1200L else 3000L)
+            .apply { if (!turn) putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L) }
+        // In a lesson he mixes the lesson language with his own ("what does that mean", "stop the lesson").
+        // Android 14+ recognizers that can switch language mid-speech are told both; others ignore this.
+        val other = lang()
+        if (turnLang != null && turnLang != other && android.os.Build.VERSION.SDK_INT >= 34) {
+            i.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+                .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, arrayListOf(turnLang!!, other))
+        }
         try { r.startListening(i) } catch (e: Exception) { finish("Voice failed: ${e.message}") }
     }
 
@@ -127,7 +138,9 @@ class Voice(
 
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() { quiet = 0; main.removeCallbacks(endTurn) }
+        // Not a reason to keep the turn open: with music or room noise this fires on any sound, and the turn then
+        // waited for several more silent stretches (10 to 20 s). Only real words (onPartialResults) hold it open.
+        override fun onBeginningOfSpeech() { if (!turn) quiet = 0 }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
@@ -150,7 +163,9 @@ class Voice(
                 // Silence or nothing understood: keep any live text and listen again.
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     if (partial.isNotBlank()) { kept.append(' ').append(partial); partial = ""; quiet = 0; onText(text()) } else quiet++
-                    again()
+                    // A stretch with nothing new after he already said something: his turn is over.
+                    if (turn && kept.isNotBlank()) { main.removeCallbacks(endTurn); if (quiet > 0) finish("turn") else main.postDelayed(endTurn, turnPauseMs) }
+                    if (active) again()
                 }
                 // The previous session had not let go yet; start over with a fresh recognizer.
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> {
@@ -159,9 +174,9 @@ class Voice(
                 }
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> finish("Microphone permission is off")
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER ->
-                    finish("Voice needs the network (or the offline speech pack for ${lang()})")
+                    finish("Voice needs the network (or the offline speech pack for ${language()})")
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                    finish("Speech for ${lang()} isn't available on this phone")
+                    finish("Speech for ${language()} isn't available on this phone")
                 else -> finish("Voice stopped (error $error)")
             }
         }

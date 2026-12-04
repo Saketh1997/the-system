@@ -122,10 +122,18 @@ export async function findTasks(query = "", limit = 10) {
 /** One task with its description (HTML stripped), by Vikunja id. */
 export async function getTask(id, max = 4000) {
   const t = await req("GET", `/tasks/${Number(id)}`);
-  const text = String(t.description || "").replace(/<br\s*\/?>|<\/(p|li|h\d|div)>/gi, "\n").replace(/<[^>]+>/g, "")
+  return { ...brief(t), description: htmlToText(t.description).slice(0, max) || "(no description)" };
+}
+
+/** Task HTML as plain text that keeps its shape: headings as "### ", list items as "- ", table rows as "a | b | c". */
+export function htmlToText(html) {
+  return String(html || "")
+    .replace(/<h(\d)[^>]*>/gi, (_, n) => `\n${"#".repeat(Math.max(2, Math.min(4, +n)))} `)
+    .replace(/<li[^>]*>(\s*<p[^>]*>)?/gi, "\n- ")
+    .replace(/<\/p>\s*(?=<\/t[dh]>)/gi, "").replace(/<\/t[dh]>\s*(?=<t[dh])/gi, " | ")
+    .replace(/<br\s*\/?>|<\/(p|li|h\d|div|tr)>/gi, "\n").replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
-    .replace(/\n{3,}/g, "\n\n").trim();
-  return { ...brief(t), description: text.slice(0, max) || "(no description)" };
+    .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Marks a task done (or open again with done = false). Vikunja needs the whole task in the update. */
@@ -181,3 +189,6 @@ export async function createTask({ title, description = "", due, remind_at, proj
   cache.at = 0;
   return { ...brief(t, p.title), ...(remind_at ? { remind_at: body.reminders[0].reminder } : {}) };
 }
+
+// For one-off maintenance scripts (scripts/lesson-pdfs.mjs).
+export { req as vikunjaRequest, getAll as vikunjaGetAll };

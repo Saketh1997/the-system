@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The System on k3s, run from the laptop.
+# The System on k3s. Run on machinegun from ~/LLM_Projects/the-system (the source; the laptop copy is gone).
 #   k8s/deploy.sh                  copy code to machinegun, deps if the lockfile changed, apply manifest + config, restart
 #   k8s/deploy.sh migrate-cutlog   ONE TIME: copy the Cut Log database + app token into The System, stop cutlog,
 #                                  move NodePort 30880 (the phone's address) to The System
@@ -13,15 +13,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NODE=${NODE:-huntersmachinegun}      # runs the pod; the app folder is hostPath-mounted from here
-CP=${CP:-hunter-inspiron}            # control plane with kubectl
+ME=$(hostname | tr A-Z a-z)
+# control plane with kubectl; machinegun does not resolve its name, so use its Tailscale IP there
+if [ "$ME" = huntersmachinegun ]; then CP=${CP:-hunter@100.106.106.104}; else CP=${CP:-hunter-inspiron}; fi
 DIR=projects/the-system
 KUBE='export KUBECONFIG=~/.kube/config;'
 
 # Run on the control plane: directly when this script already runs there, else over ssh. (~/projects is shared
 # with the Inspiron and machinegun, so the script can be started on any of the three machines.)
 oncp() {
-  if [ "$(hostname | tr A-Z a-z)" = "$(echo "$CP" | tr A-Z a-z)" ]; then bash -c "$1"; else ssh "$CP" "$1"; fi
+  if [ "$ME" = "$(echo "${CP#*@}" | tr A-Z a-z)" ]; then bash -c "$1"; else ssh "$CP" "$1"; fi
 }
+# Run on the node that hosts the app folder: directly when this is that node (it cannot ssh to itself).
+onnode() { if [ "$ME" = "$NODE" ]; then bash -c "$1"; else ssh "$NODE" "$1"; fi; }
+nodedest() { if [ "$ME" = "$NODE" ]; then echo "$HOME/$DIR/"; else echo "$NODE:$DIR/"; fi; }
 if ! oncp "true" 2>/dev/null; then echo "Cannot reach $CP over ssh from $(hostname). Run this from the laptop, or set CP=..."; exit 1; fi
 
 restart() { oncp "$KUBE kubectl -n tools rollout restart deploy/the-system && kubectl -n tools rollout status deploy/the-system --timeout=180s"; }
@@ -43,11 +48,11 @@ apply() {
 
 case "${1:-deploy}" in
 deploy)
-  ssh "$NODE" "mkdir -p ~/projects/claude-builds"   # ask_claude build jobs (hostPath in the manifest)
+  onnode "mkdir -p ~/projects/claude-builds"   # ask_claude build jobs (hostPath in the manifest)
   rsync -a --exclude='*:Zone.Identifier' --exclude node_modules --exclude data --exclude .env \
-        --exclude android --exclude android-app --exclude .git --exclude test ./ "$NODE:$DIR/"
+        --exclude android --exclude android-app --exclude .git --exclude test ./ "$(nodedest)"
   # Dependencies: same lockfile as Cut Log, so copy its installed node_modules the first time (npm ci over NFS takes ~10 min).
-  ssh "$NODE" "cd $DIR && cmp -s package-lock.json node_modules/.lock-copy 2>/dev/null || {
+  onnode "cd $DIR && cmp -s package-lock.json node_modules/.lock-copy 2>/dev/null || {
       if [ ! -d node_modules ] && [ -d ../cutlog/node_modules ] &&
          python3 -c 'import json,sys; d=lambda p: json.load(open(p))[\"dependencies\"]; sys.exit(d(\"package.json\") != d(\"../cutlog/package.json\"))'; then
         echo 'same dependencies as cutlog: copying its node_modules'; cp -a ../cutlog/node_modules node_modules

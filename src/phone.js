@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { toolbox } from "./toolbox.js";
+import * as fleet from "./fleet.js";
 
 const PHONE_TIMEOUT_MS = 90_000;
 const NOTION_TOKEN = process.env.NOTION_TOKEN || "";
@@ -60,13 +61,31 @@ export class PhoneTurn {
   static get(id) { return turns.get(id); }
 }
 
-/** A phone tool's run(): forward to the phone, throw its error so the model sees ERROR. */
+const HERE_WORDS = /^(this|here|this one|this device|same)$/i;
+
+/** The fleet device a tool's `device` argument names, or null for the device he is talking from. */
+export function targetDevice(device, ctx) {
+  const name = String(device || "").trim();
+  if (!name || HERE_WORDS.test(name)) return null;
+  let d;
+  try { d = fleet.resolve(name); } catch (e) {
+    // An app from before the fleet: "on my phone" while talking from the phone still means here.
+    if (ctx.phone && /^(the |my )?(phone|mobile|cell)$/i.test(name)) return null;
+    throw e;
+  }
+  return ctx.phone?.info?.device === d.id ? null : d;
+}
+
+/** A device tool's run(): do it here (the phone he talks from) or on the named fleet device; errors reach the model as ERROR. */
 const viaPhone = (tool, map = (a) => a) => async (a, ctx) => {
-  if (!ctx.phone) throw new Error("Only works when Saketh talks from the phone app.");
-  const r = await ctx.phone.run(tool, map(a, ctx));
-  if (!r.ok) throw new Error(r.text || "the phone refused");
-  ctx.logs?.push(`Phone: ${tool.replace(/_/g, " ")}`);
-  return r.text || "Done.";
+  const { device, ...rest } = a || {};
+  const args = map(rest, ctx);
+  const there = targetDevice(device, ctx);
+  if (!there && !ctx.phone) throw new Error(`Say which device to do it on, or talk from the phone app. Devices: ${fleet.describe()}.`);
+  const r = there ? await fleet.run(there, tool, args) : await ctx.phone.run(tool, args);
+  if (!r.ok) throw new Error(r.text || `${there ? there.name : "the phone"} refused`);
+  ctx.logs?.push(`${there ? there.name : "Phone"}: ${tool.replace(/_/g, " ")}`);
+  return there ? `${there.name}: ${r.text || "Done."}` : r.text || "Done.";
 };
 
 // ------------------------------------------------------------------ YouTube (no API key: the results page)
@@ -194,7 +213,7 @@ export const PHONE_TOOLS = [
     run: async (a, ctx) => {
       const hits = await youtubeFind(a.query);
       if (!hits.length) throw new Error(`No YouTube video found for "${a.query}".`);
-      const r = await viaPhone("open_url")({ url: `https://www.youtube.com/watch?v=${hits[0].id}`, app: "youtube" }, ctx);
+      const r = await viaPhone("open_url")({ url: `https://www.youtube.com/watch?v=${hits[0].id}`, app: "youtube", device: a.device }, ctx);
       return `${r} Playing "${hits[0].title}".`;
     },
   },
@@ -295,14 +314,25 @@ export const PHONE_TOOLS = [
   },
 ];
 
+PHONE_TOOLS.push({
+  group: "phone", name: "list_devices",
+  description: "List Saketh's devices (phone, tablet, computer, watch...) and which are online. Device tools take device: the name or kind of the device to act on.",
+  examples: ["what devices are online", "is my tablet connected", "which devices do I have", "list my devices"],
+  params: {},
+  run: async () => fleet.describe(),
+});
+// Every device tool can act on another device of the fleet.
+for (const t of PHONE_TOOLS) if (t.phone) t.params = { ...t.params, device: z.string().optional().describe("Only to do it on another of his devices: its name or kind (tablet, phone, computer). Omit for the device he is talking from.") };
+
 /** Tools never offered to the Claude fallback (message contents stay on the home server). */
 export const CLAUDE_HIDDEN = new Set(["read_messages", "reply_message"]);
 
-/** Whether a tool can be offered for this turn: phone tools only to a phone turn that has them. */
+/** Whether a tool can be offered for this turn: device tools when this phone or an online fleet device has them. */
 export function offerable(entry, ctx) {
   if (!entry.phone) return true;
   const have = ctx.phone?.info?.tools;
-  return !!ctx.phone && (!Array.isArray(have) || have.includes(entry.name));
+  if (ctx.phone && (!Array.isArray(have) || have.includes(entry.name))) return true;
+  return fleet.canRun(entry.name);
 }
 
 export function loadPhoneTools(box = toolbox) {
@@ -316,8 +346,34 @@ export function loadPhoneTools(box = toolbox) {
 const FILLER = /\b(optimus|hey|please|can you|could you|would you|will you|just|now|for me|the|my|this|that|current|currently|right)\b/gi;
 const MEDIA_APP = /\b(symfonium|symphonium|symfonia|symphonia|symphonium|simfonium|audiobookshelf|audiobook|youtube music|youtube|spotify)\b/i;
 
-/** { tool, args, say } for a plain command, or null. */
-export function quickCommand(text) {
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** "play X on the tab" -> { text: "play X", device: "tab" }. words: the names and kinds of his devices. */
+export function splitDevice(text, words = []) {
+  const s = String(text);
+  if (!words.length) return { text: s, device: null };
+  const alt = words.map(esc).join("|");
+  let m = s.match(new RegExp(`[,\\s]+(?:on|in|at|from|to)\\s+(?:the\\s+|my\\s+)?(${alt})(?:\\s+(?:too|please))?\\s*[?.!]*\\s*$`, "i"));
+  if (m) return { text: s.slice(0, m.index), device: m[1] };
+  m = s.match(new RegExp(`^\\s*(?:hey\\s+)?(?:optimus[,.]?\\s+)?on\\s+(?:the\\s+|my\\s+)?(${alt})[,\\s]+`, "i"));
+  if (m) return { text: s.slice(m[0].length), device: m[1] };
+  // "pause the tab": only for one or two command words (checked by quickCommand).
+  m = s.match(new RegExp(`^(\\s*(?:hey\\s+)?(?:optimus[,.]?\\s+)?\\w+(?:\\s+\\w+)?)\\s+(?:the|my)\\s+(${alt})\\s*[?.!]*$`, "i"));
+  if (m) return { text: m[1], device: m[2], bare: true };
+  return { text: s, device: null };
+}
+
+/** { tool, args, say } for a plain command, or null. words: his device names, for "… on the tablet". */
+export function quickCommand(text, words = []) {
+  const { text: rest, device, bare } = splitDevice(text, words);
+  const q = quickCore(rest);
+  if (!q) return null;
+  if (!device) return q;
+  if (bare && !["media_control", "screen_action"].includes(q.tool)) return null;
+  return { ...q, args: { ...q.args, device }, say: q.say.replace(/\.$/, ` on the ${device}.`) };
+}
+
+function quickCore(text) {
   const raw = String(text).toLowerCase();
   const app = raw.match(MEDIA_APP)?.[1];
   const t = raw.replace(FILLER, " ").replace(MEDIA_APP, " ").replace(/\b(on|in|app|apps)\b/g, (m) => (m === "app" || m === "apps" ? " app " : " ")).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();

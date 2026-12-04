@@ -126,5 +126,15 @@ class Prefs(ctx: Context) {
         get() = app.getString("notes_app", "") ?: ""
         set(v) = app.edit().putString("notes_app", v).apply()
 
+    /** Fleet (FleetService): this device's id (made once), the name Optimus calls it by, and whether it joins. */
+    val deviceId: String
+        get() = app.getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also { app.edit().putString("device_id", it).apply() }
+    var deviceName: String
+        get() = app.getString("device_name", "") ?: ""
+        set(v) = app.edit().putString("device_name", v.trim()).apply()
+    var fleet: Boolean
+        get() = app.getBoolean("fleet", true)
+        set(v) = app.edit().putBoolean("fleet", v).apply()
+
     val configured get() = server.isNotBlank() && token.isNotBlank()
 }

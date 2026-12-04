@@ -74,6 +74,9 @@ class OptimusService : Service() {
     }
     private val actions by lazy { PhoneActions(this) }
     private val speaker by lazy { Speaker(this) { prefs.lang } }
+    // The phone's voice for the lesson language (ja-JP, ko-KR, fr-FR, es-ES), used for those parts of a lesson reply.
+    private var lessonVoiceLang = "en-US"
+    private val lessonSpeaker by lazy { Speaker(this) { lessonVoiceLang } }
     private var natural: NaturalSpeaker? = null
     private var current: Talker? = null
     private var lock: PowerManager.WakeLock? = null
@@ -193,7 +196,9 @@ class OptimusService : Service() {
         if (savedVolume < 0) savedVolume = now
         val low = minOf(savedVolume, MUSIC_LOW)
         if (now > low) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, low, 0) }
-        loweredTo = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        // What we asked for, not a read-back: right after a change (Bluetooth above all) the system can still report
+        // the old step, and a wrong value here made restoreVolume() skip, so replies were spoken at the music level.
+        loweredTo = minOf(now, low)
     }
 
     /** Speaking: his voice shares the media volume, so the volume goes back up and the music is ducked under it. */
@@ -213,8 +218,10 @@ class OptimusService : Service() {
     private fun restoreVolume() {
         if (savedVolume < 0) return
         val am = getSystemService(AudioManager::class.java)
-        // Only if it is still where we left it: if he turned it up or down meanwhile, keep his choice.
-        if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == loweredTo) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0) }
+        val now = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        // Put it back unless he clearly moved it himself meanwhile. One step of slack: a Bluetooth headset can
+        // report the lowered volume back one step off, and an exact match then left his voice at the music level.
+        if (volumeOurs(now, loweredTo, savedVolume)) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0) }
         savedVolume = -1; loweredTo = -1
     }
 
@@ -247,12 +254,19 @@ class OptimusService : Service() {
         if (prefs.headsetMic) headset.begin(go) else go()
     }
 
+    // Speech language for the next turns while a language lesson is on ("ja-JP"), from the server's reply.
+    // Kept for as long as the server keeps the session (15 idle minutes), so a new wake continues the lesson.
+    private var lessonLang: String? = null
+    private var lessonLangAt = 0L
+
     private fun listen() {
         if (!voice.available()) { endConversation("No speech recognizer on this phone"); return }
         quietAudio()
         OptimusLive.state = "listening"
         OptimusLive.heard = ""
         notifyState()
+        // A language lesson: listen in that language (the server says which), or Japanese is written as English words.
+        voice.turnLang = lessonLang?.takeIf { System.currentTimeMillis() - lessonLangAt < LESSON_LANG_MS }
         voice.start("", turn = true)
     }
 
@@ -276,7 +290,7 @@ class OptimusService : Service() {
         scope.launch {
             var leaves = false
             val reply = try {
-                val phone = JSONObject().put("tools", JSONArray(PhoneActions.TOOLS)).put("calendar", prefs.calendar)
+                val phone = JSONObject().put("tools", JSONArray(PhoneActions.TOOLS)).put("calendar", prefs.calendar).put("device", prefs.deviceId)
                 val body = JSONObject().put("text", text).put("date", LocalDate.now().toString()).put("voice", true).put("phone", phone)
                 var r = repo.api.call("POST", "/api/optimus", body) as? JSONObject
                 // Phone actions: the server hands them over one at a time and continues with each result.
@@ -289,6 +303,7 @@ class OptimusService : Service() {
                     if (done.leaves) leaves = true
                     r = repo.api.call("POST", "/api/optimus/phone", JSONObject().put("id", p.getString("id")).put("ok", done.ok).put("text", done.text)) as? JSONObject
                 }
+                if (r != null) { lessonLang = r.optString("listen").takeIf { it.isNotBlank() }; lessonLangAt = System.currentTimeMillis() }
                 OptimusLive.lastDing = r?.optJSONObject("ding")
                 r?.optString("reply")?.takeIf { it.isNotBlank() }
             } catch (e: IOException) {
@@ -304,7 +319,9 @@ class OptimusService : Service() {
             OptimusLive.reply = reply
             notifyState()
             // After opening an app or starting music/video, stop listening: the mic would hear the song or video.
-            current = talker().also { it.speak(reply) { if (OptimusLive.state == "speaking") { if (leaves) endConversation() else listen() } } }
+            val lang = lessonLang
+            val t = if (lang != null) { lessonVoiceLang = lang; LessonTalker(talker(), lessonSpeaker, lang) } else talker()
+            current = t.also { it.speak(reply) { if (OptimusLive.state == "speaking") { if (leaves) endConversation() else listen() } } }
         }
     }
 
@@ -337,6 +354,7 @@ class OptimusService : Service() {
         wake.release()
         voice.release()
         speaker.release()
+        if (lessonVoiceLang != "en-US") lessonSpeaker.release()
         natural?.release()
         headset.end()
         lock?.let { if (it.isHeld) it.release() }
@@ -410,9 +428,14 @@ class OptimusService : Service() {
         private const val CHANNEL = "optimus_min"
         private const val NOTE_ID = 7
         private const val MUSIC_LOW = 4 // music volume (media steps) while Optimus listens
+        private const val LESSON_LANG_MS = 15 * 60_000L
+
+        /** True when the media volume [now] is still where Optimus left it ([lowered], one step of slack) or
+         *  already back at [saved]; false when he changed it himself, and his choice stays. */
+        fun volumeOurs(now: Int, lowered: Int, saved: Int) = kotlin.math.abs(now - lowered) <= 1 || now == saved
 
         /** Ends a conversation: "stop", "that's all", "goodbye", "thanks Optimus", "never mind". */
-        val ENDINGS = Regex("""^\s*(ok(ay)?\s+)?(stop|that'?s (all|it)|good ?bye|bye|thanks?( you)?|never ?mind|cancel|go to sleep)([\s,]+optimus)?[\s.!]*$""", RegexOption.IGNORE_CASE)
+        val ENDINGS = Regex("""^\s*(ok(ay)?\s+)?(stop|that'?s (all|it)|good ?bye|bye|thanks?( you)?|never ?mind|cancel|go to sleep|ストップ|キャンセル)([\s,]+optimus)?[\s.!。]*$""", RegexOption.IGNORE_CASE)
 
         /** Starts the service from the app (the app must be in the foreground: Android's rule for microphone services). */
         fun send(ctx: Context, action: String) {

@@ -6,6 +6,8 @@
     <!-- Optimus: wake word and conversations in a microphone foreground service, also with the screen off -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Bluetooth headset mic (call link) for conversations -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -86,6 +88,22 @@
             android:name=".OptimusService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Fleet link: one WebSocket to the server so Optimus can use this device from his other devices -->
+        <service
+            android:name=".FleetService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a connection to the user's own home server so their voice assistant can control this device from their other devices." />
+        </service>
+        <receiver android:name=".FleetBoot" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Optimus as the phone's digital assistant (assist gesture starts a conversation) -->
         <service

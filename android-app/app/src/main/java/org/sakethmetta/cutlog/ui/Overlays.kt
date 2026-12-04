@@ -336,6 +336,7 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
                     OptimusVoiceSettings(vm)
                     OptimusPopupSettings(actions.onPickFace)
                     OptimusPhoneSettings(vm)
+                    FleetSettings(vm)
                     SysToggle("See-through", "Show your wallpaper behind the System windows", see) { see = it; actions.onSeeThrough(it) }
                     SysToggle("Calm mode", "No animation: popups and messages appear and go without moving", calm) { calm = it; actions.onCalm(it) }
                     SysToggle("Open in display mode", "For a spare phone used as an always-on status screen", disp) { disp = it }

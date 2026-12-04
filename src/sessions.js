@@ -43,13 +43,29 @@ try { db.exec("ALTER TABLE sessions ADD COLUMN lesson TEXT"); } catch {}
 // The card's task id, kept after the lesson stops, so "continue the lesson" / "next lesson" knows where he was.
 try { db.exec("ALTER TABLE sessions ADD COLUMN lesson_card INTEGER"); } catch {}
 
+// Where the lesson began (the session's turn count then), so a lesson's own length can be measured.
+try { db.exec("ALTER TABLE sessions ADD COLUMN lesson_turn INTEGER"); } catch {}
+
 export function setLesson(sessionId, text, cardId) {
   db.prepare("UPDATE sessions SET lesson = ? WHERE id = ?").run(text, sessionId);
-  if (cardId) db.prepare("UPDATE sessions SET lesson_card = ? WHERE id = ?").run(cardId, sessionId);
+  if (cardId) db.prepare("UPDATE sessions SET lesson_card = ?, lesson_turn = turns WHERE id = ?").run(cardId, sessionId);
+}
+/** The open lesson's card id and how many of his messages it has had so far, or null when no lesson is on. */
+export function lessonProgress(sessionId) {
+  const s = db.prepare("SELECT lesson, lesson_card, lesson_turn, id FROM sessions WHERE id = ?").get(sessionId);
+  if (!s?.lesson || !s.lesson_card) return null;
+  const answers = db.prepare("SELECT COUNT(*) AS n FROM (SELECT role FROM session_turns WHERE session_id = ? ORDER BY id LIMIT -1 OFFSET ?) WHERE role = 'user'")
+    .get(sessionId, s.lesson_turn || 0).n;
+  return { card: s.lesson_card, answers };
 }
 /** The card of the most recent lesson in any session, or null. */
 export function lastLessonCard() {
   return db.prepare("SELECT lesson_card FROM sessions WHERE lesson_card IS NOT NULL ORDER BY id DESC LIMIT 1").get()?.lesson_card ?? null;
+}
+/** The lesson pinned to the open session (the one the next message will join), or null. */
+export function openLesson(now = Date.now()) {
+  const s = db.prepare("SELECT lesson, last FROM sessions WHERE closed = 0 ORDER BY id DESC LIMIT 1").get();
+  return s && now - Date.parse(s.last) <= IDLE_MS ? s.lesson || null : null;
 }
 export function getLesson(sessionId) { return db.prepare("SELECT lesson FROM sessions WHERE id = ?").get(sessionId)?.lesson || null; }
 

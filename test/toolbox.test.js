@@ -108,6 +108,31 @@ test("qwen loop: find_tool makes new tools available", async () => {
   assert.match(found.text, /locker is 42/);
 });
 
+test("the tool list stays the same across a session's turns (so the model reuses its processed prompt)", async () => {
+  const names = (req) => req.tools.map((t) => t.function.name);
+  seen.length = 0;
+  script.push({ content: "First." });
+  const c1 = { date: "2026-12-02", logs: [], writes: 0 };
+  await runQwen({ system: "s", prompt: "p", query: "log what I ate for lunch", box: toolbox, ctx: c1 });
+  const first = names(seen[0]);
+  // A different topic next: its tools are added at the end, the earlier ones keep their place.
+  script.push({ content: "Second." });
+  const c2 = { date: "2026-12-02", logs: [], writes: 0 };
+  await runQwen({ system: "s", prompt: "p", query: "save a fact to long-term memory", box: toolbox, ctx: c2, sticky: c1.activeTools() });
+  const second = names(seen[1]);
+  assert.deepEqual(second.slice(0, first.length), first);
+  // Same topic again: exactly the same list.
+  script.push({ content: "Third." });
+  const c3 = { date: "2026-12-02", logs: [], writes: 0 };
+  await runQwen({ system: "s", prompt: "p", query: "log what I ate for lunch", box: toolbox, ctx: c3, sticky: c2.activeTools() });
+  assert.deepEqual(names(seen[2]), second);
+  // In a lesson (search off) nothing new is added.
+  script.push({ content: "Fourth." });
+  const c4 = { date: "2026-12-02", logs: [], writes: 0 };
+  await runQwen({ system: "s", prompt: "p", query: "set an alarm and play music on youtube", box: toolbox, ctx: c4, sticky: c3.activeTools(), search: false });
+  assert.deepEqual(names(seen[3]), second);
+});
+
 test("tool calls written as text are understood", () => {
   assert.deepEqual(textToolCalls('ok <tool_call>{"name":"get_status","arguments":{}}</tool_call>'), [call("get_status", {})]);
 });

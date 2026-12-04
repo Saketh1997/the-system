@@ -14,8 +14,9 @@ import { runQwen, extractJson, QWEN_MODEL } from "./qwen.js";
 const LOCAL_LABEL = `${/qwen3\.5/.test(QWEN_MODEL) ? "Qwen 3.5 4B" : "Qwen 4B"} (local)`;
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
-import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, lastTaskId, lastLessonCard } from "./sessions.js";
-import { getTask, findTasks } from "./quests.js";
+import * as fleet from "./fleet.js";
+import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, openLesson, lastTaskId, lastLessonCard, lessonProgress } from "./sessions.js";
+import { getTask, findTasks, setTaskDone } from "./quests.js";
 
 const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
@@ -117,6 +118,14 @@ const NOTES_MARK = "[Tool results this turn, for follow ups:";
 // Old replies end in "Next action: ..." lines; a small model copies them into every reply, so they are cut here.
 const forHistory = (m) => (m.role === "user" ? m.content : m.content.replace(/\s*Next action:[^\n]*/gi, ""));
 
+/** His devices, when there is more than one, so the model can pass device: "tablet" to a device tool. */
+function devicesLine(phone) {
+  const all = fleet.devices();
+  if (all.length < 2) return "";
+  const here = phone?.info?.device;
+  return `DEVICES: ${all.map((d) => `${d.name} (${d.kind}${d.id === here ? ", he is talking from this one" : ""}, ${d.online ? "online" : "offline"})`).join(", ")}. To act on another device, give the device tool device: its name or kind.\n`;
+}
+
 function contextBlock(date, text, voice = false, fitness = true) {
   if (!fitness) {
     const st = xp.status(0);
@@ -193,26 +202,54 @@ export function preCallsFor(text) {
 // ------------------------------------------------------------------ lesson mode
 // Cards (Vikunja tasks) carry an "Optimus: how to teach this card" section. "Teach me" after fetching a card pins
 // that section to the session's instructions, so a long lesson stays on its steps instead of drifting.
-const TEACH = /\b(teach( me)?|lesson|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card))|(continue|resume|next) (the |my )?(japanese )?(lesson|card|class))\b/i;
-const STOP_LESSON = /\b(stop|end|finish|quit|pause) (the |this )?(lesson|class|tutoring|teaching)\b/i;
+const LANG_WORDS = "japanese|nihongo|korean|hangul|french|fran[cç]ais|spanish|espa[nñ]ol";
+const TEACH = new RegExp(`\\b(teach( me)?|lesson|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card))|(continue|resume|next) (the |my )?((${LANG_WORDS}) )?(lesson|card|class))\\b`, "i");
+// The non-English forms are what the phone hears when it listens in the lesson language (see lessonLang).
+const STOP_LESSON = /\b(stop|end|finish|quit|pause) (the |this )?(lesson|class|tutoring|teaching)\b|ストップ|(レッスン|授業)を?(終わ|おわ|やめ|止め|ストップ)|수업\s*(끝|그만|멈춰)|(arr[eê]te[rz]?|fin de) (la |le )?(le[cç]on|cours)|(para|termina|terminar|parar|fin de) (la )?(lecci[oó]n|clase)/i;
 const TEACH_MARK = "Optimus: how to teach this card";
-// Without a card named or just fetched, "teach me Japanese" picks one: only when Japanese or a lesson is mentioned,
-// so "teach me about taxes" doesn't start a Japanese class.
-const JAPANESE = /\b(japanese|nihongo|lesson|class|card)\b/i;
-const NEXT = /\bnext (japanese )?(lesson|card|class)\b/i;
-const LESSON_CODE = /^JA-F\d+-U\d+-L\d+/;
+// Card codes start with the language: JA-F1-U1-L1, KO-F1-U1-L1, FR-..., ES-...
+const LANGS = {
+  JA: { said: /\b(japanese|nihongo)\b|日本語|にほんご/i, listen: "ja-JP", name: "Japanese" },
+  KO: { said: /\b(korean|hangul)\b|한국어/i, listen: "ko-KR", name: "Korean" },
+  FR: { said: /\b(french|fran[cç]ais)\b/i, listen: "fr-FR", name: "French" },
+  ES: { said: /\b(spanish|espa[nñ]ol)\b/i, listen: "es-ES", name: "Spanish" },
+};
+const CODES = Object.keys(LANGS).join("|");
+// Without a card named or just fetched, "teach me Japanese" picks one: only when a language or a lesson is mentioned,
+// so "teach me about taxes" doesn't start a language class.
+const LANGUAGE_ASK = new RegExp(`\\b(${LANG_WORDS}|lesson|class|card)\\b`, "i");
+const NEXT = new RegExp(`\\bnext ((${LANG_WORDS}) )?(lesson|card|class)\\b`, "i");
+// Lesson cards (and their part 2, 3 ...), and the F0 script and sound quests (JA-F0-W1, -G1, -R1, -L1, -S1) that
+// come before them. Kanji, system, setup (X) and boss (E) cards are not picked by themselves.
+const lessonCode = (code) => new RegExp(`^${code}-(F\\d+-(U\\d+-)?L\\d+|F0-[WGRLS]\\d+)\\b`);
+// Course order: F0 quests in board order (their ids), then lessons by code (F1-U1-L1, its part 2, F1-U1-L2 ...).
+const courseOrder = (a, b) => {
+  const f0 = (t) => /^[A-Z]{2}-F0-/.test(t.title);
+  if (f0(a) !== f0(b)) return f0(a) ? -1 : 1;
+  return f0(a) ? a.id - b.id : a.title.localeCompare(b.title, "en", { numeric: true });
+};
+const cardCode = (title) => (String(title).match(new RegExp(`^(${CODES})-`)) || [])[1] || null;
 
-/** The teachable Japanese cards still open, in course order (JA-F1-U1-L1, its part 2, JA-F1-U1-L2, ...). */
-async function lessonCards() {
-  const all = await findTasks("JA lesson card", 400);
-  return all.filter((t) => LESSON_CODE.test(t.title)).sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
+/** Which language he asked for; else the one of the card he was last taught; else Japanese. */
+function askedLanguage(text, lastTitle) {
+  for (const [code, l] of Object.entries(LANGS)) if (l.said.test(text)) return code;
+  return cardCode(lastTitle) || "JA";
 }
 
-/** A card he named by its code ("JA F1 U1 L2", "ja-f1-u1-l2"), or null. */
+/** The teachable cards of one language still open, in course order (JA-F1-U1-L1, its part 2, JA-F1-U1-L2, ...). */
+async function lessonCards(code) {
+  // Search by the code alone: with "lesson card" in the query, the other languages' card decks outrank this
+  // language's F0 quests (they live in the language project, not in its card deck) and push them past the limit.
+  const all = await findTasks(code, 1000);
+  const re = lessonCode(code);
+  return all.filter((t) => re.test(t.title)).sort(courseOrder);
+}
+
+/** A card he named by its code ("JA F1 U1 L2", "ko-f1-u1-l2"), or null. */
 async function namedCard(text) {
   const said = String(text).toLowerCase().replace(/[^a-z0-9]+/g, "");
   const code = (t) => String(t.title).split("·")[0].toLowerCase().replace(/[^a-z0-9]+/g, "");
-  return (await findTasks(text, 5)).find((t) => /^JA-/.test(t.title) && code(t).length >= 6 && said.includes(code(t)))?.id ?? null;
+  return (await findTasks(text, 5)).find((t) => cardCode(t.title) && code(t).length >= 6 && said.includes(code(t)))?.id ?? null;
 }
 
 /** Cards to try, best first: one named in what he said, the one just fetched, where he left off / the next one,
@@ -223,13 +260,69 @@ async function lessonCandidates(session, text) {
   if (named) return [named];
   const recent = lastTaskId(session.id);
   if (recent && !NEXT.test(text)) out.push(recent);
-  if (!JAPANESE.test(text)) return out;
-  const cards = await lessonCards();
+  if (!LANGUAGE_ASK.test(text)) return out;
   const last = lastLessonCard();
+  const lastTitle = last ? await getTask(last, 1).then((t) => t.title, () => null) : null;
+  const cards = await lessonCards(askedLanguage(text, lastTitle));
   const i = last ? cards.findIndex((c) => c.id === last) : -1;
   if (i >= 0) out.push((NEXT.test(text) ? cards[i + 1] || cards[i] : cards[i]).id); // continue = same card
   if (cards[0]) out.push(cards[0].id); // never taught (or that card is done): the first open card
   return out;
+}
+
+// Cards written before the "how to teach" section existed (most Japanese, French and Spanish ones) are taught in
+// this order, from their own sections.
+const DEFAULT_STEPS = `${TEACH_MARK}
+(This card has no teaching steps of its own. Teach it in this order, one step per turn.)
+1. Say the card's name and its goal in one short line.
+2. Words: say 3 to 5 at a time, he repeats each; then ask the meaning of each in random order.
+3. Grammar: explain one rule in one or two sentences with one example, then ask him to make one sentence with it. Then the next rule.
+4. Example sentences: say each one; he says it in English, then repeats it in the language.
+5. Reading text, if the card has one: read it aloud, then ask its questions one at a time.
+6. Exercises: one at a time, judged with the answer key.
+7. Speaking prompt: play the role, and keep him to its required points.
+8. End: tell him the writing practice is homework on Paper Desk.
+Whenever a step needs reading a text or writing by hand, first tell him to open the PDF named on the card's PDF line in Paper Desk (library LANGUAGES), and wait until he says it is open.`;
+
+// Sections Optimus never needs (they are notes for Saketh or for whoever wrote the card).
+const SKIP_SECTION = /^(coverage checklist|optimus: how to teach)/i;
+// When a card is too long, these go first, in this order. The answer key is never cut.
+const TRIM_FIRST = [/writing (practice|and reading)/i, /culture|expressions/i, /listening drill/i, /coverage/i];
+// Japanese and Korean script costs about a token a character; Latin text about a quarter. Budget in "Latin chars".
+const LESSON_BUDGET = 18000;
+const weight = (s) => s.length + 2 * (s.match(/[぀-ヿ一-鿿가-힯]/g) || []).length;
+
+/** What Optimus is given for a card: the teaching section (or DEFAULT_STEPS) and the card's sections, answers kept,
+ *  within LESSON_BUDGET. Null for a task that is not a lesson. Exported for tests. */
+export function lessonText(title, description) {
+  const d = String(description || "");
+  const marked = d.indexOf(TEACH_MARK);
+  const card = cardCode(title) && !/-(CARD|SYS)-|-EXIT\b/.test(title);
+  if (marked < 0 && !(card && d.length > 1500)) return null;
+  // Sections: "### Heading\nbody". The part before the first heading holds Goal / Done when / book notes.
+  const parts = d.split(/\n(?=#{2,4} )/);
+  const head = parts[0].startsWith("#") ? "" : parts.shift();
+  const goal = head.split("\n").filter((l) => /^\**(goal|done when|pdf|paper desk|homework[^:]*):/i.test(l.trim())).join("\n");
+  const name = (s) => s.split("\n")[0].replace(/^#+\s*/, "");
+  let teach = marked >= 0 ? parts.find((p) => name(p).startsWith(TEACH_MARK)) || "" : DEFAULT_STEPS;
+  if (marked >= 0 && !teach) teach = d.slice(marked).split(/\n(?=#{2,4} )/)[0]; // marker not in a heading
+  let rest = parts.filter((p) => !SKIP_SECTION.test(name(p)));
+  // Old cards talk about a "voice partner" and "Claude" checking: in a lesson, that is Optimus.
+  const fix = (s) => s.replace(/\b(your |the )?voice partner\b/gi, "Optimus").replace(/\bthe partner\b/gi, "Optimus").replace(/\bPartner (reads|says|plays)\b/g, "Optimus $1")
+    .replace(/\b(Claude|the checker|Checker) (checks|looks for)\b/g, "Optimus $2");
+  const total = () => weight([goal, teach, ...rest].join("\n\n"));
+  for (const re of TRIM_FIRST) {
+    if (total() <= LESSON_BUDGET) break;
+    rest = rest.filter((p) => !re.test(name(p)) || /answer/i.test(name(p)));
+  }
+  // Still too long: shorten the longest section that is not the answer key.
+  while (total() > LESSON_BUDGET) {
+    const i = rest.reduce((b, p, j) => (!/answer/i.test(name(p)) && (b < 0 || weight(p) > weight(rest[b])) ? j : b), -1);
+    if (i < 0 || weight(rest[i]) < 600) break;
+    const over = total() - LESSON_BUDGET;
+    rest[i] = rest[i].slice(0, Math.max(400, Math.floor(rest[i].length - over / (weight(rest[i]) / rest[i].length)) - 20)) + "\n(cut)";
+  }
+  return fix([goal, teach, ...rest].filter(Boolean).join("\n\n"));
 }
 
 async function maybeStartLesson(session, text) {
@@ -238,31 +331,108 @@ async function maybeStartLesson(session, text) {
   // Mid lesson, "teach me" only switches when he names another card or asks for the next one.
   if (getLesson(session.id) && !NEXT.test(text) && !(await namedCard(text))) return null;
   for (const id of await lessonCandidates(session, text)) {
-    const t = await getTask(id, 20000);
-    const i = t.description.indexOf(TEACH_MARK);
-    if (i < 0) continue; // e.g. JA-CARD-00 (setup notes) or a non-Japanese task
-    setLesson(session.id, `CARD: ${t.title}\n\n${t.description.slice(i, i + 12000)}`, id);
+    const t = await getTask(id, 60000);
+    const body = lessonText(t.title, t.description);
+    if (!body) continue; // e.g. JA-CARD-00 (setup notes) or a task that is not a lesson
+    setLesson(session.id, `CARD: ${t.title}\n\n${body}`, id);
     console.log(`[optimus] lesson started: ${t.title}`);
     return "started";
   }
   return null;
 }
 
-function lessonSystem(lesson, starting = false) {
-  return `${starting ? "The lesson starts now: say the card's name in one short line, then give its first step.\n\n" : ""}LESSON MODE. You are teaching Saketh this card now. Follow its teaching steps in order, one step per turn.
-Each turn:
-1. If he just answered or repeated something, judge it STRICTLY against the card's words and romaji. A wrong or garbled answer is wrong: say what was wrong in one short English line, give the right form, and ask him to say it again. Never call a wrong answer correct.
-2. Then give exactly ONE next step or question from the teaching steps, and wait.
-Keep track of which step you are on from the conversation. Never repeat your previous reply. Short replies (it is spoken). He can say "stop the lesson" to end it.
+// The language the phone should listen in for the next turn. In English mode a speech recognizer turns Japanese
+// into English words ("ohayou" -> "Ohio"), so no answer can be judged. Card codes start with the language: JA-, KO-, FR-, ES-.
+export function lessonLang(lesson) {
+  const m = String(lesson || "").match(/^CARD:\s*([A-Z]{2})-/);
+  return (m && LANGS[m[1]]?.listen) || null;
+}
+const LANG_NAME = Object.fromEntries(Object.values(LANGS).map((l) => [l.listen, l.name]));
+const ENGLISH_WORD = { "ja-JP": "eigo", "ko-KR": "yeongeo", "fr-FR": "anglais", "es-ES": "inglés" };
 
+// While the phone listens in the lesson language, English is not understood. Two ways back to English for one turn:
+// he says the language's word for English ("eigo"), or what arrived looks like English written in katakana
+// (a Japanese recognizer spells English speech that way). The next turn is then heard in English.
+const ASK_ENGLISH = /英語|えいご|エイゴ|イングリッシュ|영어|\b(en )?anglais\b|\b(en )?ingl[eé]s\b/i;
+export function englishInKana(text) {
+  const t = String(text || "");
+  const kata = (t.match(/[\u30A1-\u30FA\u30FC]/g) || []).length;
+  const all = (t.match(/[\u3040-\u30FF\u4E00-\u9FFF]/g) || []).length;
+  return kata >= 8 && kata / all >= 0.8;
+}
+/** "ask" when he asked for English, "guess" when his speech looks like English, else null. */
+// The word counts only said (nearly) alone: "hablo inglés" or "eigo o hanashimasu" is a lesson answer, not a switch.
+export function wantsEnglish(text) {
+  const t = String(text || "").replace(/[\s.,!?。、！？¡¿]+/g, " ").trim();
+  const m = t.match(ASK_ENGLISH);
+  if (m && t.length - m[0].length <= 4) return "ask";
+  return englishInKana(text) ? "guess" : null;
+}
+let englishNext = false; // the next turn is heard in English (turns run one at a time)
+
+// The model ends its reply with this line when he has met the card's "Done when"; the server then marks the card
+// done (the 4B model calls complete_task unreliably, and its intent guard would refuse it anyway).
+const PASS_MARK = "LESSON PASSED";
+const PASS_RE = /\n?\s*[*_`]*LESSON PASSED[.!]?[*_`]*[.!]?\s*$/i;
+// A pass this early is the model jumping ahead: a card has many more steps than this.
+const MIN_LESSON_ANSWERS = 8;
+
+/** Marks the lesson's card done when the reply ends with PASS_MARK; returns the reply without it. Exported for tests. */
+export async function finishLesson(sessionId, reply, { markDone = setTaskDone, progress = lessonProgress, stop = setLesson } = {}) {
+  if (!PASS_RE.test(reply || "")) return { reply, passed: false };
+  const text = reply.replace(PASS_RE, "").trim();
+  const p = progress(sessionId);
+  if (!p) return { reply: text, passed: false };
+  if (p.answers < MIN_LESSON_ANSWERS) {
+    console.log(`[optimus] lesson pass ignored: only ${p.answers} answers on card ${p.card}`);
+    return { reply: text, passed: false };
+  }
+  try {
+    const r = await markDone(p.card, true);
+    stop(sessionId, null);
+    console.log(`[optimus] lesson passed: card ${p.card} marked done`);
+    return { reply: `${text} I marked ${String(r?.title || "the card").split(" · ")[0]} done.`.trim(), passed: true };
+  } catch (e) {
+    console.error(`[optimus] lesson pass: could not mark card ${p.card} done: ${e.message}`);
+    return { reply: `${text} (I couldn't mark the card done: ${e.message.slice(0, 80)})`, passed: false };
+  }
+}
+
+const LESSON_START = "(The lesson starts now: say the card's name in one short line, then give its first step.)\n\n";
+
+function lessonSystem(lesson) {
+  const listen = lessonLang(lesson);
+  const lang = LANG_NAME[listen];
+  const word = ENGLISH_WORD[listen];
+  const script = { "ja-JP": " script (kana, kanji), not romaji. Compare by sound: the card's romaji and the script he said are the same answer when they read the same", "ko-KR": " script (Hangul), not romanization. Compare by sound: the card's romanization and the Hangul he said are the same answer when they read the same" }[listen]
+    || " spelling. Accents and capitals may be missing or wrong in what arrives: do not mark him wrong for those, only for a wrong word or form";
+  // The phone speaks the lesson language with that language's voice: Japanese/Korean found by script, French/Spanish
+  // by «guillemets» (android-app LessonVoice.kt). Romaji alone would be read by the English voice.
+  const voiceRule = !lang ? "" : /^(ja|ko)/.test(listen)
+    ? `write every ${lang} word or sentence in ${lang} script (${listen.startsWith("ja") ? "kana or kanji" : "Hangul"}), with romanization in brackets after it if useful. The phone says the script with a ${lang} voice and the rest in English; romanization alone is read with an English accent.`
+    : `put every ${lang} word, phrase or sentence inside « » (example: «${listen.startsWith("fr") ? "je m'appelle Saketh" : "me llamo Saketh"}»). The phone says what is inside « » with a ${lang} voice and the rest in English. Never put English inside « ».`;
+  const heard = lang ? `\nHOW YOU HEAR HIM IN THIS LESSON: the phone listens in ${lang}, so his answers arrive in ${lang}${script}. English he speaks may arrive as English or turned into ${lang}-sounding words; read it for meaning. The recognizer writes the nearest real word, so if his answer is a different real word than the card's, his pronunciation was off: say which sound to fix.\n` : "";
+  return `LESSON MODE. You are teaching Saketh this card now. Follow its teaching steps in order, one step per turn.
+Each turn:
+1. If he just answered or repeated something, judge it STRICTLY against the card's words and answers. A wrong or garbled answer is wrong: say what was wrong in one short English line, give the right form, and ask him to say it again. Never call a wrong answer correct.
+2. Then give exactly ONE next step or question from the teaching steps, and wait.
+${voiceRule ? `VOICE: ${voiceRule}\n` : ""}PAPER: when a step needs reading a text or writing by hand (a reading passage, dictation, written exercises), tell him to open the card's PDF in Paper Desk by its exact name from the card's PDF or Paper Desk line (library LANGUAGES), and wait until he says it is open. If the card names no PDF, give the text in your reply instead.
+Keep track of which step you are on from the conversation. Never repeat your previous reply. Short replies (it is spoken). He can say "stop the lesson" to end it.
+FINISHING: when every teaching step is done AND he has met the card's "Done when" (or, without one, got most exercises right), tell him he passed, then put this exact line last: ${PASS_MARK}
+Never write that line earlier, never when he got most answers wrong, and never just because he says he knows it: test him on the card's exercises first. Do not say you marked or completed anything yourself: that line does it, and the system tells him.
+${heard}${lang ? `When he needs English (a question, a command), he says "${word}" and his next message arrives in English: answer it, then go on with the lesson. If his answer makes no sense as ${lang}, tell him in one line he can say "${word}" to speak English.\n` : ""}
 ${lesson}`;
 }
+
+// Tools offered so far in each session (src/qwen.js keeps the list stable so the model can reuse its processed prompt).
+const sessionTools = new Map();
 
 let busy = Promise.resolve();
 
 // Runs one optimus turn. Calls are serialized so logs stay in order.
 export function ask(text, date = today(), { voice = false, phone = null } = {}) {
-  const run = busy.then(() => runOnce(text, date, voice, phone));
+  // listen: the speech language for his next turn while a language lesson is on (the phone app uses it).
+  const run = busy.then(() => runOnce(text, date, voice, phone)).then((r) => { const l = englishNext ? null : lessonLang(openLesson()); return l ? { ...r, listen: l } : r; });
   busy = run.catch(() => {});
   return run;
 }
@@ -346,14 +516,23 @@ async function runOnce(userText, date, voice = false, phone = null) {
     return { reply, logs: ["Lesson"], via: "Optimus" };
   }
   const lesson = getLesson(session.id);
+  englishNext = false;
+  const english = lesson && lessonLang(lesson) && lessonState !== "started" ? wantsEnglish(userText) : null;
+  if (english) {
+    englishNext = true;
+    const reply = english === "ask" ? "Go ahead in English." : "That sounded like English. Say it again, I am listening in English now.";
+    store.addMessage("user", userText); store.addMessage("assistant", reply, ["Lesson"]);
+    return { reply, logs: ["Lesson"], via: "Optimus" };
+  }
   const history = turnsFor(session.id, userText);
   ctx.sessionId = session.id;
   // Plain phone commands ("close the app", "pause", "next song", "play music") run directly.
-  const quick = phone ? quickCommand(userText) : null;
-  if (quick && offerable(toolbox.get(quick.tool), ctx)) {
+  // "… on the tablet": the same commands on another device of the fleet, from any device.
+  const quick = quickCommand(userText, fleet.deviceWords());
+  if (quick && (phone || quick.args.device) && offerable(toolbox.get(quick.tool), ctx)) {
     const r = await toolbox.call(quick.tool, quick.args, ctx);
     // The phone says what it did ("Playing on Symfonium.", "Asked YouTube to play."): say that, it names the app.
-    const phoneSaid = r.ok && /^(Playing on|Asked|Sent|.* is open)/.test(r.text) ? r.text : null;
+    const phoneSaid = r.ok && !quick.args.device && /^(Playing on|Asked|Sent|.* is open)/.test(r.text) ? r.text : null;
     const reply = r.ok ? phoneSaid || quick.say : `That didn't work. ${r.text.replace(/^\w+ failed: /, "")}`;
     console.log(`[optimus] quick ${quick.tool}${JSON.stringify(quick.args)} ${r.ok ? "ok" : "FAILED: " + r.text.slice(0, 120)}`);
     logs.push("Quick command");
@@ -376,7 +555,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
       return { reply: saved, logs, via: LOCAL_LABEL };
     }
   }
-  const prompt = contextBlock(date, userText, voice, await isFitness(userText));
+  const prompt = (lessonState === "started" ? LESSON_START : "") + devicesLine(phone) + contextBlock(date, userText, voice, await isFitness(userText));
   let reply = null;
   let via = null;
   const failures = [];
@@ -385,21 +564,24 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson, lessonState === "started")}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson });
+      // The system text stays the same for the whole lesson (the "starts now" line is in the message, see prompt).
+      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson,
+        sticky: sessionTools.get(session.id) || [], search: !lesson || lessonState === "started" });
       via = LOCAL_LABEL;
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
       console.error(`[optimus] qwen failed (${ctx.writes} writes): ${failures.at(-1)}`);
     } finally {
       clearTimeout(timer);
+      if (ctx.activeTools) { sessionTools.set(session.id, ctx.activeTools()); if (sessionTools.size > 20) sessionTools.delete(sessionTools.keys().next().value); }
     }
-    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens${ctx.thoughtTokens ? `, ~${ctx.thoughtTokens} thinking` : ""}; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.args ? c.args : "") + (c.ok === false ? "!" : "")).join(",") || "nothing"}${ctx.nudged ? `; retried: ${ctx.nudged}` : ""}`);
+    if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens${ctx.thoughtTokens ? `, ~${ctx.thoughtTokens} thinking` : ""}, read ${((ctx.promptMs || 0) / 1000).toFixed(1)} s, wrote ${((ctx.genMs || 0) / 1000).toFixed(1)} s; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.args ? c.args : "") + (c.ok === false ? "!" : "")).join(",") || "nothing"}${ctx.nudged ? `; retried: ${ctx.nudged}` : ""}`);
   }
   // Claude only when nothing was written yet, so a half-done local turn is never logged twice.
   if (!reply && ctx.writes === 0) {
     try {
       const earlier = history.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content}`).join("\n\n");
-      reply = await runClaude(`${lesson ? lessonSystem(lesson, lessonState === "started") + "\n\n" : ""}${earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n` : ""}${prompt}`, ctx);
+      reply = await runClaude(`${lesson ? lessonSystem(lesson) + "\n\n" : ""}${earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n` : ""}${prompt}`, ctx);
       via = BACKEND === "qwen" ? "Claude (fallback)" : "Claude";
     } catch (e) {
       failures.push(`Claude: ${e.message}`);
@@ -407,6 +589,11 @@ async function runOnce(userText, date, voice = false, phone = null) {
   }
 
   store.addMessage("user", userText);
+  if (reply && lesson) {
+    const done = await finishLesson(session.id, reply);
+    reply = done.reply;
+    if (done.passed) logs.push("Lesson passed");
+  }
   if (reply) reply = voice ? forVoice(reply) : stripLabel(reply);
   if (reply) {
     logs.push(via);

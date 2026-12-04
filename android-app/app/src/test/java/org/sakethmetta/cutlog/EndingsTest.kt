@@ -17,4 +17,15 @@ class EndingsTest {
         listOf("stop the timer for my workout", "thanks, also log two eggs", "I said goodbye to sugar today",
             "cancel my 6 pm reminder", "what's all I ate today", "log a banana").forEach { assertFalse(it, ends(it)) }
     }
+
+    /** Replies must come back at his volume: restore when the music is where Optimus left it, not when he moved it. */
+    @Test fun volumeRestore() {
+        assertTrue(OptimusService.volumeOurs(now = 4, lowered = 4, saved = 12))
+        assertTrue("headset reported one step off", OptimusService.volumeOurs(now = 5, lowered = 4, saved = 12))
+        assertTrue(OptimusService.volumeOurs(now = 3, lowered = 4, saved = 12))
+        assertTrue("already back", OptimusService.volumeOurs(now = 12, lowered = 4, saved = 12))
+        assertFalse("he turned it up himself", OptimusService.volumeOurs(now = 9, lowered = 4, saved = 12))
+    }
+
+    @Test fun endsInJapaneseListening() { assertTrue(ends("ストップ")); assertFalse(ends("おはよう")) }
 }

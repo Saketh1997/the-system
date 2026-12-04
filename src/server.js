@@ -7,6 +7,7 @@ import * as store from "./db.js";
 import * as xp from "./xp.js";
 import { ask, today, shiftDate } from "./optimus.js";
 import { PhoneTurn, loadPhoneTools } from "./phone.js";
+import * as fleet from "./fleet.js";
 import { loadSessionTools } from "./sessions.js";
 import { priorityQuests } from "./quests.js";
 import { toolbox, mcpRoute, warmModels } from "./toolbox.js";
@@ -175,7 +176,7 @@ app.post(["/api/optimus", "/api/coach"], withDing(async (req, res) => {
   if (req.body?.phone && typeof req.body.phone === "object") {
     // A turn from the phone app: phone tools are offered, and their actions go back to the app (src/phone.js).
     const p = req.body.phone;
-    const turn = new PhoneTurn({ tools: Array.isArray(p.tools) ? p.tools.map(String) : undefined, calendar: String(p.calendar || "") });
+    const turn = new PhoneTurn({ tools: Array.isArray(p.tools) ? p.tools.map(String) : undefined, calendar: String(p.calendar || ""), device: String(p.device || "") });
     turn.before = xp.snapshot();
     ask(text, date, { voice, phone: turn }).then((r) => turn.emit({ done: r }), (e) => turn.emit({ error: e }));
     return void sendPhoneEvent(res, turn, await turn.next());
@@ -201,6 +202,14 @@ app.post("/api/optimus/phone", wrap(async (req, res) => {
   sendPhoneEvent(res, turn, await turn.next());
 }));
 
+// The fleet: his devices and whether they are online; run one device tool on one device (for testing and the web app).
+app.get("/api/fleet", wrap((_req, res) => res.json(fleet.devices())));
+app.delete("/api/fleet/:id", wrap((req, res) => res.json({ deleted: fleet.forget(req.params.id) })));
+app.post("/api/fleet/:device/run", wrap(async (req, res) => {
+  const d = fleet.resolve(req.params.device);
+  res.json(await fleet.run(d, String(req.body?.tool || ""), req.body?.args || {}));
+}));
+
 // The toolbox over MCP (find_tool + call_tool), behind the app token like the rest of /api.
 app.post("/api/mcp", mcpRoute(toolbox, () => ({ date: today(), logs: [], writes: 0 })));
 app.all("/api/mcp", (_req, res) => res.status(405).set("Allow", "POST").json({ error: "POST only (stateless MCP)." }));
@@ -223,4 +232,10 @@ const catchUp = () => { try { xp.catchUp(); } catch (e) { console.error(`[xp] ca
 catchUp();
 setInterval(catchUp, 3600_000);
 
-app.listen(PORT, () => console.log(`the-system listening on :${PORT} (today ${today()}, auth ${TOKEN ? "on" : "OFF"}, ingest ${INGEST_TOKEN ? "on" : "off"})`));
+const server = app.listen(PORT, () => console.log(`the-system listening on :${PORT} (today ${today()}, auth ${TOKEN ? "on" : "OFF"}, ingest ${INGEST_TOKEN ? "on" : "off"})`));
+// Devices connect to /api/fleet with the app token (src/fleet.js).
+fleet.attach(server, (req) => {
+  if (!TOKEN) return true;
+  const got = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  return !!got && safeEqual(got, TOKEN);
+});
