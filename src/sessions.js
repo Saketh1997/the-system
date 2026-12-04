@@ -40,8 +40,17 @@ CREATE INDEX IF NOT EXISTS session_turns_session ON session_turns(session_id);
 `);
 // Lesson mode: a card's teaching instructions, pinned to the session (src/optimus.js).
 try { db.exec("ALTER TABLE sessions ADD COLUMN lesson TEXT"); } catch {}
+// The card's task id, kept after the lesson stops, so "continue the lesson" / "next lesson" knows where he was.
+try { db.exec("ALTER TABLE sessions ADD COLUMN lesson_card INTEGER"); } catch {}
 
-export function setLesson(sessionId, text) { db.prepare("UPDATE sessions SET lesson = ? WHERE id = ?").run(text, sessionId); }
+export function setLesson(sessionId, text, cardId) {
+  db.prepare("UPDATE sessions SET lesson = ? WHERE id = ?").run(text, sessionId);
+  if (cardId) db.prepare("UPDATE sessions SET lesson_card = ? WHERE id = ?").run(cardId, sessionId);
+}
+/** The card of the most recent lesson in any session, or null. */
+export function lastLessonCard() {
+  return db.prepare("SELECT lesson_card FROM sessions WHERE lesson_card IS NOT NULL ORDER BY id DESC LIMIT 1").get()?.lesson_card ?? null;
+}
 export function getLesson(sessionId) { return db.prepare("SELECT lesson FROM sessions WHERE id = ?").get(sessionId)?.lesson || null; }
 
 /** The last task id fetched in this session (from the tool results stored with its turns), or null. */

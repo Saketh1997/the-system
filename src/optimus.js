@@ -14,8 +14,8 @@ import { runQwen, extractJson, QWEN_MODEL } from "./qwen.js";
 const LOCAL_LABEL = `${/qwen3\.5/.test(QWEN_MODEL) ? "Qwen 3.5 4B" : "Qwen 4B"} (local)`;
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
-import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, lastTaskId } from "./sessions.js";
-import { getTask } from "./quests.js";
+import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, lastTaskId, lastLessonCard } from "./sessions.js";
+import { getTask, findTasks } from "./quests.js";
 
 const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
@@ -193,24 +193,63 @@ export function preCallsFor(text) {
 // ------------------------------------------------------------------ lesson mode
 // Cards (Vikunja tasks) carry an "Optimus: how to teach this card" section. "Teach me" after fetching a card pins
 // that section to the session's instructions, so a long lesson stays on its steps instead of drifting.
-const TEACH = /\b(teach( me)?|lesson|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card)))\b/i;
+const TEACH = /\b(teach( me)?|lesson|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card))|(continue|resume|next) (the |my )?(japanese )?(lesson|card|class))\b/i;
 const STOP_LESSON = /\b(stop|end|finish|quit|pause) (the |this )?(lesson|class|tutoring|teaching)\b/i;
 const TEACH_MARK = "Optimus: how to teach this card";
+// Without a card named or just fetched, "teach me Japanese" picks one: only when Japanese or a lesson is mentioned,
+// so "teach me about taxes" doesn't start a Japanese class.
+const JAPANESE = /\b(japanese|nihongo|lesson|class|card)\b/i;
+const NEXT = /\bnext (japanese )?(lesson|card|class)\b/i;
+const LESSON_CODE = /^JA-F\d+-U\d+-L\d+/;
+
+/** The teachable Japanese cards still open, in course order (JA-F1-U1-L1, its part 2, JA-F1-U1-L2, ...). */
+async function lessonCards() {
+  const all = await findTasks("JA lesson card", 400);
+  return all.filter((t) => LESSON_CODE.test(t.title)).sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
+}
+
+/** A card he named by its code ("JA F1 U1 L2", "ja-f1-u1-l2"), or null. */
+async function namedCard(text) {
+  const said = String(text).toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const code = (t) => String(t.title).split("·")[0].toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return (await findTasks(text, 5)).find((t) => /^JA-/.test(t.title) && code(t).length >= 6 && said.includes(code(t)))?.id ?? null;
+}
+
+/** Cards to try, best first: one named in what he said, the one just fetched, where he left off / the next one,
+ *  the first open card. The first that has a teaching section wins. */
+async function lessonCandidates(session, text) {
+  const out = [];
+  const named = await namedCard(text);
+  if (named) return [named];
+  const recent = lastTaskId(session.id);
+  if (recent && !NEXT.test(text)) out.push(recent);
+  if (!JAPANESE.test(text)) return out;
+  const cards = await lessonCards();
+  const last = lastLessonCard();
+  const i = last ? cards.findIndex((c) => c.id === last) : -1;
+  if (i >= 0) out.push((NEXT.test(text) ? cards[i + 1] || cards[i] : cards[i]).id); // continue = same card
+  if (cards[0]) out.push(cards[0].id); // never taught (or that card is done): the first open card
+  return out;
+}
 
 async function maybeStartLesson(session, text) {
   if (STOP_LESSON.test(text)) { setLesson(session.id, null); return "stopped"; }
-  if (getLesson(session.id) || !TEACH.test(text)) return null;
-  const id = lastTaskId(session.id);
-  if (!id) return null;
-  const t = await getTask(id, 20000);
-  const i = t.description.indexOf(TEACH_MARK);
-  if (i < 0) return null;
-  setLesson(session.id, `CARD: ${t.title}\n\n${t.description.slice(i, i + 12000)}`);
-  return "started";
+  if (!TEACH.test(text)) return null;
+  // Mid lesson, "teach me" only switches when he names another card or asks for the next one.
+  if (getLesson(session.id) && !NEXT.test(text) && !(await namedCard(text))) return null;
+  for (const id of await lessonCandidates(session, text)) {
+    const t = await getTask(id, 20000);
+    const i = t.description.indexOf(TEACH_MARK);
+    if (i < 0) continue; // e.g. JA-CARD-00 (setup notes) or a non-Japanese task
+    setLesson(session.id, `CARD: ${t.title}\n\n${t.description.slice(i, i + 12000)}`, id);
+    console.log(`[optimus] lesson started: ${t.title}`);
+    return "started";
+  }
+  return null;
 }
 
-function lessonSystem(lesson) {
-  return `LESSON MODE. You are teaching Saketh this card now. Follow its teaching steps in order, one step per turn.
+function lessonSystem(lesson, starting = false) {
+  return `${starting ? "The lesson starts now: say the card's name in one short line, then give its first step.\n\n" : ""}LESSON MODE. You are teaching Saketh this card now. Follow its teaching steps in order, one step per turn.
 Each turn:
 1. If he just answered or repeated something, judge it STRICTLY against the card's words and romaji. A wrong or garbled answer is wrong: say what was wrong in one short English line, give the right form, and ask him to say it again. Never call a wrong answer correct.
 2. Then give exactly ONE next step or question from the teaching steps, and wait.
@@ -346,7 +385,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
-      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson });
+      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson, lessonState === "started")}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson });
       via = LOCAL_LABEL;
     } catch (e) {
       failures.push(`local model: ${ac.signal.aborted ? `no answer after ${Math.round(TIMEOUT_MS / 1000)} s` : e.message}`);
@@ -360,7 +399,7 @@ async function runOnce(userText, date, voice = false, phone = null) {
   if (!reply && ctx.writes === 0) {
     try {
       const earlier = history.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content}`).join("\n\n");
-      reply = await runClaude(`${lesson ? lessonSystem(lesson) + "\n\n" : ""}${earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n` : ""}${prompt}`, ctx);
+      reply = await runClaude(`${lesson ? lessonSystem(lesson, lessonState === "started") + "\n\n" : ""}${earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n` : ""}${prompt}`, ctx);
       via = BACKEND === "qwen" ? "Claude (fallback)" : "Claude";
     } catch (e) {
       failures.push(`Claude: ${e.message}`);

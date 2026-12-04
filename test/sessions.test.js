@@ -61,3 +61,13 @@ test("lesson mode: the last fetched task is found in the session, and a lesson c
   S.setLesson(session.id, null);
   assert.equal(S.getLesson(session.id), null);
 });
+
+test("lesson mode: the last lesson's card is remembered after it stops and in later sessions", () => {
+  const { session } = S.sessionFor("start over", new Date("2026-12-03T13:00:00Z"));
+  S.setLesson(session.id, "CARD: JA-F1-U1-L2\n\nOptimus: how to teach this card ...", 286);
+  S.setLesson(session.id, null);
+  assert.equal(S.lastLessonCard(), 286);
+  const next = S.sessionFor("start over", new Date("2026-12-03T14:00:00Z")).session;
+  assert.equal(next.lesson_card ?? null, null);
+  assert.equal(S.lastLessonCard(), 286);
+});
