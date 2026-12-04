@@ -25,7 +25,8 @@ oncp() {
   if [ "$ME" = "$(echo "${CP#*@}" | tr A-Z a-z)" ]; then bash -c "$1"; else ssh "$CP" "$1"; fi
 }
 # Run on the node that hosts the app folder: directly when this is that node (it cannot ssh to itself).
-onnode() { if [ "$ME" = "$NODE" ]; then bash -c "$1"; else ssh "$NODE" "$1"; fi; }
+# (From the home folder, like ssh: the commands use paths relative to it.)
+onnode() { if [ "$ME" = "$NODE" ]; then (cd ~ && bash -c "$1"); else ssh "$NODE" "$1"; fi; }
 nodedest() { if [ "$ME" = "$NODE" ]; then echo "$HOME/$DIR/"; else echo "$NODE:$DIR/"; fi; }
 if ! oncp "true" 2>/dev/null; then echo "Cannot reach $CP over ssh from $(hostname). Run this from the laptop, or set CP=..."; exit 1; fi
 
