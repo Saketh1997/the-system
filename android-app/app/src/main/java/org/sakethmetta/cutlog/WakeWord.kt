@@ -22,12 +22,17 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
  *
  * Sensitivity was tuned 2026-12-02 on 400 synthetic clips (10 voices; "optimist" and "octopus" as near misses):
  * the low keyword boost (0.5) is what stops "optimist" from waking it.
+ *
+ * Quiet speech (2026-12-03, "I have to shout"): the clips were loud and clean, while a voice across the room reaches
+ * the mic 20-30 dB quieter. So there is no noise suppressor (it also turned the voice down), the gate opens earlier,
+ * and automatic gain lifts quiet sound up to MAX_GAIN times before the model, the way smart speakers do.
  */
 class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     enum class Level(val label: String, val threshold: Float, val boost: Float, val trailingBlanks: Int) {
         Strict("Strict", 0.35f, 0.5f, 2),
         Normal("Normal", 0.25f, 0.5f, 2),
         Sensitive("Sensitive", 0.15f, 0.5f, 1),
+        VerySensitive("Very sensitive", 0.10f, 0.5f, 1),
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -96,8 +101,15 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                 // over music from the speaker. Not every phone has it; then it is simply skipped.
                 val aec = if (android.media.audiofx.AcousticEchoCanceler.isAvailable())
                     runCatching { android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
-                val ns = if (android.media.audiofx.NoiseSuppressor.isAvailable())
-                    runCatching { android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
+                // Automatic gain: env follows the loudest recent sound (instantly up, ~2 s to halve), and each chunk
+                // is scaled so that sound reaches TARGET, at most MAX_GAIN times. Loud speech is left as it is.
+                var env = 0f
+                fun lift(x: FloatArray): FloatArray {
+                    val g = (TARGET / maxOf(env, 1e-4f)).coerceIn(1f, MAX_GAIN)
+                    if (g == 1f) return x
+                    for (i in x.indices) x[i] = (x[i] * g).coerceIn(-1f, 1f)
+                    return x
+                }
                 rec.startRecording()
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
@@ -106,15 +118,17 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                     var sum = 0f
                     for (x in f) sum += x * x
                     val rms = kotlin.math.sqrt(sum / n)
+                    env = maxOf(rms, env * 0.97f)
+                    micLevel = rms
                     // Background level: follows quiet quickly, loud slowly (so speech doesn't raise it).
                     floor = if (floor == 0f) rms else if (rms < floor) floor * 0.8f + rms * 0.2f else floor * 0.998f + rms * 0.002f
                     total++
                     // Steady sound (music, TV, a busy room) keeps the gate open: there the background level rises to the
-                    // music's level and a voice is no longer 2.5x louder, so the gate alone would never open.
+                    // music's level and a voice is no longer GATE_RATIO times louder, so the gate alone would never open.
                     if (rms > maxOf(floor * GATE_RATIO, MIN_RMS) || floor > SUSTAINED) {
                         if (stream == null) {
                             stream = kws.createStream("")
-                            for (p in pre) stream.acceptWaveform(p, RATE)
+                            for (p in pre) stream.acceptWaveform(lift(p), RATE)
                             pre.clear()
                         }
                         hot = HANGOVER
@@ -124,22 +138,24 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                         pre.addLast(f); if (pre.size > PREROLL) pre.removeFirst()
                     } else {
                         ran++
-                        s.acceptWaveform(f, RATE)
+                        s.acceptWaveform(lift(f), RATE)
                         while (kws.isReady(s)) {
                             kws.decode(s)
                             if (kws.getResult(s).keyword.isNotBlank()) {
                                 kws.reset(s)
-                                if (running) { running = false; main.post(onWake) }
+                                if (running) { running = false; lastWake = System.currentTimeMillis(); main.post(onWake) }
                             }
                         }
                         if (--hot <= 0) { s.release(); stream = null }
                     }
+                    gateOpen = stream != null
                     if (total % 600 == 0L) duty = ran.toFloat() / total // every minute
                     // Music started or stopped: reopen the mic with the matching source and level.
                     if (total % 20 == 0L && am.isMusicActive != music) { restart = true; break }
                 }
                 stream?.release()
-                aec?.release(); ns?.release()
+                aec?.release()
+                micLevel = 0f; gateOpen = false
                 duty = if (total > 0) ran.toFloat() / total else 0f
             } catch (t: Throwable) {
                 Log.w("WakeWord", "stopped: ${t.message}")
@@ -168,8 +184,11 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     companion object {
         const val RATE = 16000
         /** Gate opens at this many times the background level (or MIN_RMS, about -54 dBFS), stays open 2 s. */
-        private const val GATE_RATIO = 2.5f
-        private const val MIN_RMS = 0.002f
+        private const val GATE_RATIO = 1.8f
+        private const val MIN_RMS = 0.001f
+        /** Automatic gain: quiet sound is lifted toward TARGET (about -22 dBFS, normal speech near the phone). */
+        private const val TARGET = 0.08f
+        private const val MAX_GAIN = 8f
         /** Background level (about -46 dBFS) above which the model runs all the time. */
         private const val SUSTAINED = 0.005f
         private const val HANGOVER = 20
@@ -178,5 +197,9 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
         @Volatile var musicMode = false
         /** Share of time the keyword model ran (0..1), for Settings. */
         @Volatile var duty = 0f
+        /** Live mic loudness (RMS, 0..1), whether the model is running, and when "Optimus" was last heard: Settings' meter. */
+        @Volatile var micLevel = 0f
+        @Volatile var gateOpen = false
+        @Volatile var lastWake = 0L
     }
 }

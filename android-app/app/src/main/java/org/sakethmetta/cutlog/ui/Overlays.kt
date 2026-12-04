@@ -170,8 +170,9 @@ private fun OptimusVoiceSettings(vm: AppVM) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         org.sakethmetta.cutlog.WakeWord.Level.entries.forEach { l -> SysChip(l.label, selected = level == l) { level = l; p.wakeLevel = l; restart() } }
     }
-    Text("Strict wakes less often by mistake; Sensitive hears you from further away. Turn the wake word on in the Optimus tab.",
+    Text("Strict wakes less often by mistake; Very sensitive hears you from across the room. Turn the wake word on in the Optimus tab.",
         color = Sys.dim, fontSize = 11.sp)
+    WakeMeter()
     Spacer(Modifier.height(6.dp))
     SysToggle("Bluetooth headset mic", "In a conversation, hear you through a connected headset. The headset switches to call mode until it ends (mono sound, music pauses).", mic) { mic = it; p.headsetMic = it }
     Spacer(Modifier.height(6.dp))
@@ -261,7 +262,7 @@ private fun OptimusPhoneSettings(vm: AppVM) {
     val screen = remember(tick) {
         (android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "").contains(ctx.packageName)
     }
-    val files = remember(tick) { android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager() }
+    val files = remember(tick) { android.os.Build.VERSION.SDK_INT >= 30 && runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false) }
     val open = { action: String, pkg: Boolean ->
         val i = android.content.Intent(action).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         if (pkg) i.data = android.net.Uri.parse("package:${ctx.packageName}")
@@ -364,4 +365,37 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
             }
         }
     }
+}
+
+/**
+ * Live mic meter for tuning the wake word: how loud the mic hears you, whether the keyword model is running, and
+ * when it last heard "Optimus". Only moves while the wake word is listening.
+ */
+@Composable
+private fun WakeMeter() {
+    var lvl by remember { mutableStateOf(0f) }
+    var open by remember { mutableStateOf(false) }
+    var last by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            lvl = org.sakethmetta.cutlog.WakeWord.micLevel
+            open = org.sakethmetta.cutlog.WakeWord.gateOpen
+            last = org.sakethmetta.cutlog.WakeWord.lastWake
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(150)
+        }
+    }
+    val on = org.sakethmetta.cutlog.OptimusLive.state == "wake"
+    // -70 dBFS (silence) .. -10 dBFS (shouting next to the phone) across the bar.
+    val db = if (lvl > 0f) 20f * kotlin.math.log10(lvl) else -90f
+    val frac = ((db + 70f) / 60f).coerceIn(0f, 1f)
+    Spacer(Modifier.height(6.dp))
+    Box(Modifier.fillMaxWidth().height(8.dp).background(Color(0x33061A33))) {
+        Box(Modifier.fillMaxWidth(frac).height(8.dp).background(if (open) Sys.cyan else Sys.dim))
+    }
+    val heard = if (last > 0L && now - last < 4000) "  ·  heard \"Optimus\"!" else ""
+    Text(if (heard.isNotEmpty() && !on) "Heard \"Optimus\"!" else if (!on) "Mic meter: turn the wake word on to see how loud you reach the phone."
+        else "Mic ${"%.0f".format(db)} dB  ·  ${if (open) "model listening" else "quiet, model asleep"}$heard",
+        color = if (heard.isNotEmpty()) Sys.cyan else Sys.dim, fontSize = 11.sp)
 }
