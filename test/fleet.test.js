@@ -96,6 +96,19 @@ test("phone tools route by device: here stays on the phone turn, another device 
   assert.match((await toolbox.call("list_devices", {}, { logs: [] })).text, /Pixel \(phone, online\)/);
 });
 
+test("volume quick commands, here and on another device", () => {
+  const words = ["tablet", "tab"];
+  assert.deepEqual(quickCommand("volume up").args, { level: "up" });
+  assert.deepEqual(quickCommand("Optimus, turn it down a bit").args, { level: "down" });
+  assert.deepEqual(quickCommand("set the volume to 40 percent").args, { level: "40" });
+  assert.deepEqual(quickCommand("volume 70%").args, { level: "70" });
+  assert.deepEqual(quickCommand("mute").args, { level: "mute" });
+  assert.deepEqual(quickCommand("max volume").args, { level: "max" });
+  assert.deepEqual(quickCommand("volume up on the tab", words).args, { level: "up", device: "tab" });
+  assert.deepEqual(quickCommand("mute the tablet", words).args, { level: "mute", device: "tablet" });
+  assert.equal(quickCommand("what is the volume of a sphere"), null);
+});
+
 test("quick commands take '… on the tablet'", () => {
   const words = ["galaxy tab", "tablet", "tab", "computer", "pc"];
   assert.deepEqual(splitDevice("play Coldplay on Symfonium on the tab", words), { text: "play Coldplay on Symfonium", device: "tab" });

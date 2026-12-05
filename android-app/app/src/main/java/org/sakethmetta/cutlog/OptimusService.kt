@@ -298,7 +298,7 @@ class OptimusService : Service() {
                     val p = r.getJSONObject("pending")
                     // Playing something: let go of the paused audio first so the music app starts right away.
                     val tool = p.optString("tool")
-                    if (tool == "play_media" || tool == "play_youtube" || (tool == "media_control" && p.optJSONObject("args")?.optString("action") == "play")) releaseAudio()
+                    if (tool == "set_volume" || tool == "play_media" || tool == "play_youtube" || (tool == "media_control" && p.optJSONObject("args")?.optString("action") == "play")) releaseAudio()
                     val done = withContext(Dispatchers.IO) { actions.run(p.optString("tool"), p.optJSONObject("args") ?: JSONObject()) }
                     if (done.leaves) leaves = true
                     r = repo.api.call("POST", "/api/optimus/phone", JSONObject().put("id", p.getString("id")).put("ok", done.ok).put("text", done.text)) as? JSONObject

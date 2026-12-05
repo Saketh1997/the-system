@@ -13,7 +13,10 @@ import { WebSocketServer } from "ws";
 import { getMeta, setMeta } from "./db.js";
 
 const RUN_TIMEOUT_MS = Number(process.env.FLEET_TIMEOUT_MS || 30_000);
-const PING_MS = 30_000;
+// Devices ping every 80 s (keeps Cloudflare's 100 s idle timeout from closing the link; fewer radio wake-ups
+// than pinging from here). The hub drops a link that sent nothing for QUIET_MS.
+const SWEEP_MS = 60_000;
+const QUIET_MS = Number(process.env.FLEET_QUIET_MS || 200_000);
 export const KINDS = ["phone", "tablet", "computer", "watch", "speaker", "board"];
 // Words people use for a kind of device: "on the tab", "on my PC".
 const KIND_WORDS = {
@@ -131,23 +134,21 @@ export function attach(server, check) {
     wss.handleUpgrade(req, socket, head, (ws) => connected(ws));
   });
   const beat = setInterval(() => {
-    for (const ws of wss.clients) {
-      if (ws.alive === false) { ws.terminate(); continue; }
-      ws.alive = false;
-      try { ws.ping(); } catch {}
-    }
-  }, PING_MS);
+    const now = Date.now();
+    for (const ws of wss.clients) if (now - (ws.heard || 0) > QUIET_MS) ws.terminate();
+  }, SWEEP_MS);
   beat.unref?.();
   return wss;
 }
 
 function connected(ws) {
   let me = null;
-  ws.alive = true;
-  ws.on("pong", () => { ws.alive = true; });
+  ws.heard = Date.now();
+  ws.on("ping", () => { ws.heard = Date.now(); });
+  ws.on("pong", () => { ws.heard = Date.now(); });
   const helloTimer = setTimeout(() => { if (!me) ws.close(4001, "no hello"); }, 15_000);
   ws.on("message", (data) => {
-    ws.alive = true;
+    ws.heard = Date.now();
     let msg;
     try { msg = JSON.parse(String(data)); } catch { return; }
     if (msg.type === "hello") {

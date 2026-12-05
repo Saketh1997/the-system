@@ -248,6 +248,13 @@ export const PHONE_TOOLS = [
     run: viaPhone("screen_action"),
   },
   {
+    ...P, name: "set_volume", write: true,
+    description: "Change the media volume (music, videos, Optimus's voice): up, down, mute, unmute, max, or a percent 0 to 100.",
+    examples: ["volume up", "turn it down", "louder", "mute", "set the volume to 40 percent", "max volume", "volume down on the tablet"],
+    params: { level: z.string().describe("up, down, mute, unmute, max, or a number 0-100 (percent)") },
+    run: viaPhone("set_volume"),
+  },
+  {
     ...P, name: "read_messages",
     description: "Read Saketh's recent messages on the phone (SMS, WhatsApp, Telegram, any chat app notifications). from: only one person.",
     examples: ["read my messages", "any new texts", "what did Mom send", "read my WhatsApp messages"],
@@ -348,6 +355,21 @@ const MEDIA_APP = /\b(symfonium|symphonium|symfonia|symphonia|symphonium|simfoni
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Volume commands: "volume up", "louder", "mute", "volume 40 percent", "max volume". */
+function quickVolume(raw) {
+  const v = raw.replace(/[?.!,]+/g, " ").replace(/^\s*(hey )?(optimus\s+)?(please |can you |could you |would you )?/, "")
+    .replace(/\b(please|the|a bit|a little|some|more)\b/g, " ").replace(/\s+/g, " ").trim();
+  const n = v.match(/^(?:set |turn |put )?volume (?:to |at )?(\d{1,3})(?: ?%| percent)?$/);
+  if (n) { const p = Math.min(100, Number(n[1])); return { tool: "set_volume", args: { level: String(p) }, say: `Volume ${p} percent.` }; }
+  const lv = (level, say) => ({ tool: "set_volume", args: { level }, say });
+  if (/^(volume up|louder|turn (it |music |volume |sound )?up|raise volume|increase volume|turn up (volume|music|sound))$/.test(v)) return lv("up", "Louder.");
+  if (/^(volume down|quieter|softer|turn (it |music |volume |sound )?down|lower volume|decrease volume|reduce volume|turn down (volume|music|sound))$/.test(v)) return lv("down", "Quieter.");
+  if (/^(unmute|unmute (it|music|sound|audio|volume))$/.test(v)) return lv("unmute", "Unmuted.");
+  if (/^(mute|mute (it|music|sound|audio|volume)|silence|silent)$/.test(v)) return lv("mute", "Muted.");
+  if (/^(max(imum)? volume|volume (to )?(max|maximum|full)|full volume)$/.test(v)) return lv("max", "Full volume.");
+  return null;
+}
+
 /** "play X on the tab" -> { text: "play X", device: "tab" }. words: the names and kinds of his devices. */
 export function splitDevice(text, words = []) {
   const s = String(text);
@@ -369,12 +391,14 @@ export function quickCommand(text, words = []) {
   const q = quickCore(rest);
   if (!q) return null;
   if (!device) return q;
-  if (bare && !["media_control", "screen_action"].includes(q.tool)) return null;
+  if (bare && !["media_control", "screen_action", "set_volume"].includes(q.tool)) return null;
   return { ...q, args: { ...q.args, device }, say: q.say.replace(/\.$/, ` on the ${device}.`) };
 }
 
 function quickCore(text) {
   const raw = String(text).toLowerCase();
+  const vol = quickVolume(raw);
+  if (vol) return vol;
   const app = raw.match(MEDIA_APP)?.[1];
   const t = raw.replace(FILLER, " ").replace(MEDIA_APP, " ").replace(/\b(on|in|app|apps)\b/g, (m) => (m === "app" || m === "apps" ? " app " : " ")).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
   // "play X", "play X on Symfonium", "put on X on YouTube": the thing to play is plain text, no model needed.

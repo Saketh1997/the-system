@@ -45,7 +45,8 @@ class FleetService : Service() {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(45, TimeUnit.SECONDS) // also notices a dead connection
+        // Under Cloudflare's 100 s idle timeout; the only regular traffic (one tiny frame), and it notices a dead link.
+        .pingInterval(80, TimeUnit.SECONDS)
         .build()
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor()

@@ -60,6 +60,7 @@ class PhoneActions(private val ctx: Context) {
             "open_app" -> openApp(a.optString("name"))
             "open_settings" -> openSettings(a.optString("page"))
             "screen_action" -> screen(a.optString("action"))
+            "set_volume" -> volume(a.optString("level"))
             "read_messages" -> readMessages(a.optString("from"), a.optString("app"), a.optInt("limit", 8))
             "reply_message" -> reply(a.optString("to"), a.optString("text"), a.optBoolean("confirmed"))
             "call_contact" -> call(a.optString("who"), a.optBoolean("confirmed"))
@@ -146,11 +147,43 @@ class PhoneActions(private val ctx: Context) {
 
     /** "Play something" in one app: a voice search with an empty query (Android: play anything, usually resume). */
     private fun playSomething(pkg: String, name: String): Result {
+        val cold = controllers().none { it.packageName == pkg }
         val i = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg).putExtra(SearchManager.QUERY, "")
-        if (resolves(i)) return start(i, said = "Asked $name to play.")
+        if (resolves(i)) return start(i, said = "Asked $name to play.").also { if (it.ok && cold) nudge(pkg, null) }
         val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("Can't open $name.")
-        return start(launch, said = "$name is open but didn't start by itself: press play there.")
+        return start(launch, said = "Opened $name.").also { if (it.ok && cold) nudge(pkg, null) }
     }
+
+    /**
+     * A player opened from cold (Symfonium) often ignores the request it was opened with: it only opens. In the
+     * background, wait for its player to appear (up to 12 s), give it a moment to start by itself, and if it still
+     * isn't playing press play, or for a search send the search again (so it plays what was asked, not the old queue).
+     * Without notification access the sessions are invisible: then press the play key once after a few seconds.
+     */
+    private fun nudge(pkg: String, again: Intent?) = Thread {
+        runCatching {
+            val playing = { c: MediaController? -> c?.playbackState?.state.let { it == android.media.session.PlaybackState.STATE_PLAYING || it == android.media.session.PlaybackState.STATE_BUFFERING } }
+            if (!OptimusNotifications.enabled(ctx)) {
+                Thread.sleep(4000)
+                if (again != null) { again.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(again); return@runCatching }
+                val am = ctx.getSystemService(AudioManager::class.java)
+                val now = SystemClock.uptimeMillis()
+                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0))
+                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0))
+                return@runCatching
+            }
+            val end = SystemClock.uptimeMillis() + 12_000
+            var c: MediaController? = null
+            while (c == null && SystemClock.uptimeMillis() < end) {
+                c = controllers().firstOrNull { it.packageName == pkg }
+                if (c == null) Thread.sleep(400)
+            }
+            if (c == null) return@runCatching
+            Thread.sleep(2000)
+            if (playing(c)) return@runCatching
+            if (again != null) { again.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(again) } else c.transportControls.play()
+        }
+    }.start()
 
     private fun playMedia(query: String, app: String): Result {
         val pkg = pkgFor(app.ifBlank { "symfonium" }) ?: return fail("No app called $app on the phone.")
@@ -158,10 +191,34 @@ class PhoneActions(private val ctx: Context) {
         val i = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg)
             .putExtra(SearchManager.QUERY, query).putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
         val name = appLabel(pkg) ?: app
-        if (resolves(i)) return start(i, said = "Asked $name to play \"$query\".")
+        if (resolves(i)) {
+            val cold = controllers().none { it.packageName == pkg }
+            return start(i, said = "Asked $name to play \"$query\".").also { if (it.ok && cold) nudge(pkg, Intent(i)) }
+        }
         // The app takes no voice search (Audiobookshelf may not): open it, and resume what it had if asked plainly.
         val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("Can't open $name.")
         return start(launch, said = "$name doesn't accept a search from other apps, so it is open: pick \"$query\" there.")
+    }
+
+    // ---- volume (media stream: music, video and Optimus's voice)
+    private fun volume(level: String): Result {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        val s = AudioManager.STREAM_MUSIC
+        val max = am.getStreamMaxVolume(s)
+        val step = (max / 8).coerceAtLeast(1) // about 12% a step
+        val cur = am.getStreamVolume(s)
+        val l = level.trim().lowercase().removeSuffix("%").removeSuffix(" percent").trim()
+        when {
+            l == "up" || l == "louder" -> am.setStreamVolume(s, (cur + step).coerceAtMost(max), 0)
+            l == "down" || l == "quieter" -> am.setStreamVolume(s, (cur - step).coerceAtLeast(0), 0)
+            l == "mute" -> am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0)
+            l == "unmute" -> am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0)
+            l == "max" || l == "full" -> am.setStreamVolume(s, max, 0)
+            l.toIntOrNull() != null -> am.setStreamVolume(s, Math.round(l.toInt().coerceIn(0, 100) * max / 100f), 0)
+            else -> return fail("Volume level \"$level\" not understood: up, down, mute, unmute, max or 0-100.")
+        }
+        if (am.isStreamMute(s)) return ok("Muted.")
+        return ok("Volume ${am.getStreamVolume(s) * 100 / max}%.")
     }
 
     // ---- browser, apps, settings, screen
@@ -512,7 +569,7 @@ class PhoneActions(private val ctx: Context) {
 
         /** Tool names this app version can do, sent with each turn so the server only offers these. */
         val TOOLS = listOf("set_alarm", "set_timer", "media_control", "play_media", "play_youtube", "open_url", "open_app", "open_settings",
-            "screen_action", "read_messages", "reply_message", "call_contact", "take_note", "find_file", "open_file", "calendar_events", "calendar_add")
+            "screen_action", "set_volume", "read_messages", "reply_message", "call_contact", "take_note", "find_file", "open_file", "calendar_events", "calendar_add")
     }
 }
 
