@@ -110,6 +110,8 @@ data class SettingsActions(
     val onAddWidget: () -> Unit,
     val onVoiceTest: () -> Unit = {},
     val onPickFace: () -> Unit = {},
+    val wakeOn: Boolean = false,
+    val onWake: (Boolean) -> Unit = {},
 )
 
 /** Conversation voice: download the natural voice once, pick a voice and speed. Saved as soon as it is changed. */
@@ -331,6 +333,8 @@ fun SettingsDialog(vm: AppVM, healthAvailable: Boolean, actions: SettingsActions
                         }
                     }
                     Spacer(Modifier.height(12.dp))
+                    var wake by remember { mutableStateOf(actions.wakeOn) }
+                    SysToggle("Wake word \"Optimus\"", "Listens for its name, also with the screen off", wake) { wake = it; actions.onWake(it) }
                     NaturalVoiceSettings(vm, actions.onVoiceTest)
                     Spacer(Modifier.height(8.dp))
                     OptimusVoiceSettings(vm)

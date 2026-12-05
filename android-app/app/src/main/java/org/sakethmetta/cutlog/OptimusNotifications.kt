@@ -16,7 +16,8 @@ import androidx.core.app.NotificationCompat
 class OptimusNotifications : NotificationListenerService() {
     data class Msg(val key: String, val pkg: String, val app: String, val sender: String, val text: String, val time: Long, val reply: Notification.Action?)
 
-    override fun onListenerConnected() { activeNotifications?.forEach { take(it) } }
+    override fun onListenerConnected() { instance = this; activeNotifications?.forEach { take(it) } }
+    override fun onListenerDisconnected() { if (instance === this) instance = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) { take(sbn) }
 
@@ -51,6 +52,8 @@ class OptimusNotifications : NotificationListenerService() {
     }
 
     companion object {
+        /** The running listener (Do Not Disturb requests go through it), or null. */
+        @Volatile var instance: OptimusNotifications? = null
         private val store = mutableListOf<Msg>()
         fun messages(): List<Msg> = synchronized(store) { store.toList() }
 

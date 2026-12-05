@@ -8,6 +8,7 @@ import * as xp from "./xp.js";
 import { ask, today, shiftDate } from "./optimus.js";
 import { PhoneTurn, loadPhoneTools } from "./phone.js";
 import * as fleet from "./fleet.js";
+import * as routinesMod from "./routines.js";
 import { loadSessionTools } from "./sessions.js";
 import { priorityQuests } from "./quests.js";
 import { toolbox, mcpRoute, warmModels } from "./toolbox.js";
@@ -58,6 +59,8 @@ app.use("/api", (req, res, next) => {
   // INGEST_TOKEN: Chip's quest awards, its summary read, and Paper Desk's timer sessions (logged activity, by ref).
   const ingestOk = req.path === "/xp/ingest" || (req.method === "GET" && req.path === "/xp/summary") || (req.method === "POST" && req.path === "/xp/activity");
   if (INGEST_TOKEN && ingestOk && got && safeEqual(got, INGEST_TOKEN)) return next();
+  // A new computer or board trades a pairing code (shown in the app) for its own fleet-only token.
+  if (req.method === "POST" && req.path === "/fleet/pair") return next();
   if (!TOKEN) return next();
   if (got && safeEqual(got, TOKEN)) return next();
   res.status(401).json({ error: "Wrong or missing token." });
@@ -204,7 +207,24 @@ app.post("/api/optimus/phone", wrap(async (req, res) => {
 
 // The fleet: his devices and whether they are online; run one device tool on one device (for testing and the web app).
 app.get("/api/fleet", wrap((_req, res) => res.json(fleet.devices())));
+app.get("/api/fleet/status", wrap(async (_req, res) => res.json({ off: fleet.isOff(), devices: await fleet.states("app") })));
+app.get("/api/fleet/log", wrap((req, res) => res.json(fleet.recentLog(req.query.limit))));
+app.post("/api/fleet/off", wrap((req, res) => res.json(fleet.setOff(req.body?.off === true))));
+app.post("/api/fleet/pair-code", wrap((_req, res) => res.json(fleet.pairCode())));
+app.post("/api/fleet/pair", wrap((req, res) => res.json(fleet.pair(req.body || {}))));
+app.post("/api/fleet/:id/block", wrap((req, res) => res.json(fleet.block(req.params.id, req.body?.blocked !== false))));
+app.put("/api/fleet/:id", wrap((req, res) => res.json(fleet.rename(req.params.id, req.body?.name))));
 app.delete("/api/fleet/:id", wrap((req, res) => res.json({ deleted: fleet.forget(req.params.id) })));
+
+// Routines (src/routines.js): scenes over the fleet, by phrase, schedule or trigger.
+app.get("/api/routines", wrap((_req, res) => res.json(routinesMod.routines())));
+app.put("/api/routines/:name", wrap((req, res) => res.json(routinesMod.saveRoutine({ ...(req.body || {}), name: req.params.name }))));
+app.delete("/api/routines/:name", wrap((req, res) => res.json({ deleted: routinesMod.deleteRoutine(req.params.name) })));
+app.post("/api/routines/:name/run", wrap(async (req, res) => {
+  const r = routinesMod.getRoutine(req.params.name);
+  if (!r) return void res.status(404).json({ error: "No such routine." });
+  res.json({ reply: await routinesMod.runRoutine(r, { logs: [], writes: 0, from: "app" }) });
+}));
 app.post("/api/fleet/:device/run", wrap(async (req, res) => {
   const d = fleet.resolve(req.params.device);
   res.json(await fleet.run(d, String(req.body?.tool || ""), req.body?.args || {}));
@@ -222,6 +242,8 @@ app.get("/api/export", wrap((_req, res) => {
 app.use(express.static(path.join(here, "..", "public"), { maxAge: "1h", index: "index.html" }));
 
 loadPhoneTools(toolbox);
+routinesMod.loadRoutineTools(toolbox);
+routinesMod.startRoutines();
 loadSessionTools(toolbox);
 loadPaperDesk(toolbox);
 const warm = () => warmModels(QWEN_MODEL).catch((e) => console.error(`[ollama] warm up: ${e.message}`));

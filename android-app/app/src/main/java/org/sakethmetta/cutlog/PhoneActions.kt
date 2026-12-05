@@ -61,6 +61,11 @@ class PhoneActions(private val ctx: Context) {
             "open_settings" -> openSettings(a.optString("page"))
             "screen_action" -> screen(a.optString("action"))
             "set_volume" -> volume(a.optString("level"))
+            "device_state" -> deviceState()
+            "ring" -> if (a.optBoolean("stop")) { Ringer.stop(ctx); ok("Stopped ringing.") } else { Ringer.start(ctx); ok("Ringing.") }
+            "speak" -> a.optString("text").takeIf { it.isNotBlank() }?.let { Announcer.say(ctx, it); ok("Said it.") } ?: fail("Nothing to say.")
+            "play_handoff" -> handoff(a.optString("app"), a.optString("query"), a.optLong("position_ms"))
+            "do_not_disturb" -> dnd(a.optBoolean("on"))
             "read_messages" -> readMessages(a.optString("from"), a.optString("app"), a.optInt("limit", 8))
             "reply_message" -> reply(a.optString("to"), a.optString("text"), a.optBoolean("confirmed"))
             "call_contact" -> call(a.optString("who"), a.optBoolean("confirmed"))
@@ -198,6 +203,83 @@ class PhoneActions(private val ctx: Context) {
         // The app takes no voice search (Audiobookshelf may not): open it, and resume what it had if asked plainly.
         val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("Can't open $name.")
         return start(launch, said = "$name doesn't accept a search from other apps, so it is open: pick \"$query\" there.")
+    }
+
+    // ---- fleet: state, handoff, do not disturb
+    /** Battery, charging, network, volume, Do Not Disturb and what plays, as JSON for the server (device_status). */
+    private fun deviceState(): Result {
+        val o = JSONObject()
+        val bm = ctx.getSystemService(android.os.BatteryManager::class.java)
+        o.put("battery", bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)).put("charging", bm.isCharging)
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        o.put("network", when {
+            caps == null -> "offline"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile data"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "online"
+        })
+        val am = ctx.getSystemService(AudioManager::class.java)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        o.put("volume", am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max).put("muted", am.isStreamMute(AudioManager.STREAM_MUSIC))
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        o.put("dnd", nm.currentInterruptionFilter > android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
+        o.put("ringing", Ringer.ringing)
+        val list = controllers()
+        val c = list.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING } ?: list.firstOrNull { it.metadata != null }
+        val md = c?.metadata
+        if (c != null && md != null) {
+            val ps = c.playbackState
+            val playing = ps?.state == android.media.session.PlaybackState.STATE_PLAYING
+            var pos = ps?.position ?: 0L
+            if (playing && ps != null && ps.lastPositionUpdateTime > 0) pos += ((SystemClock.elapsedRealtime() - ps.lastPositionUpdateTime) * ps.playbackSpeed).toLong()
+            o.put("playing", JSONObject().put("app", appLabel(c.packageName) ?: c.packageName).put("pkg", c.packageName)
+                .put("title", md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: "")
+                .put("artist", md.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: "")
+                .put("state", if (playing) "playing" else "paused").put("position", pos.coerceAtLeast(0)))
+        } else o.put("playing", if (OptimusNotifications.enabled(ctx)) JSONObject.NULL else JSONObject().put("unknown", "notification access is off"))
+        return ok(o.toString())
+    }
+
+    /** Continues something moved from another device: search it in the same app (or the default music app) and seek. */
+    private fun handoff(app: String, query: String, positionMs: Long): Result {
+        if (query.isBlank()) return fail("Nothing to continue.")
+        val pkg = (if (app.contains('.') && installed(app)) app else pkgFor(app))?.takeIf { installed(it) } ?: pkgFor("symfonium")
+            ?: return fail("No music app here to continue in.")
+        val i = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg)
+            .putExtra(SearchManager.QUERY, query).putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+        if (!resolves(i)) return fail("${appLabel(pkg) ?: pkg} can't be asked to play something.")
+        val r = start(Intent(i), said = "Continuing \"$query\" in ${appLabel(pkg) ?: pkg}.")
+        if (r.ok) Thread {
+            runCatching {
+                // Wait until it plays (re-sending the search once if a cold start ignored it), then jump to the point.
+                val end = SystemClock.uptimeMillis() + 20_000
+                var resent = false
+                while (SystemClock.uptimeMillis() < end) {
+                    val c = controllers().firstOrNull { it.packageName == pkg }
+                    if (c?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) {
+                        if (positionMs > 3000) c.transportControls.seekTo(positionMs)
+                        return@runCatching
+                    }
+                    if (!resent && c != null && SystemClock.uptimeMillis() > end - 14_000) { resent = true; ctx.startActivity(Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    Thread.sleep(500)
+                }
+            }
+        }.start()
+        return r
+    }
+
+    /** Do Not Disturb on (priority only) or off, through the notification listener or Do Not Disturb access. */
+    private fun dnd(on: Boolean): Result {
+        val filter = if (on) android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY else android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        when {
+            nm.isNotificationPolicyAccessGranted -> nm.setInterruptionFilter(filter)
+            OptimusNotifications.instance != null -> OptimusNotifications.instance!!.requestInterruptionFilter(filter)
+            else -> return needs("Do Not Disturb access")
+        }
+        return ok(if (on) "Do Not Disturb is on." else "Do Not Disturb is off.")
     }
 
     // ---- volume (media stream: music, video and Optimus's voice)
@@ -569,7 +651,7 @@ class PhoneActions(private val ctx: Context) {
 
         /** Tool names this app version can do, sent with each turn so the server only offers these. */
         val TOOLS = listOf("set_alarm", "set_timer", "media_control", "play_media", "play_youtube", "open_url", "open_app", "open_settings",
-            "screen_action", "set_volume", "read_messages", "reply_message", "call_contact", "take_note", "find_file", "open_file", "calendar_events", "calendar_add")
+            "screen_action", "set_volume", "device_state", "ring", "speak", "play_handoff", "do_not_disturb", "read_messages", "reply_message", "call_contact", "take_note", "find_file", "open_file", "calendar_events", "calendar_add")
     }
 }
 

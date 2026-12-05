@@ -76,16 +76,40 @@ export function targetDevice(device, ctx) {
   return ctx.phone?.info?.device === d.id ? null : d;
 }
 
-/** A device tool's run(): do it here (the phone he talks from) or on the named fleet device; errors reach the model as ERROR. */
+/** Who asked, for the fleet log: the device he talks from, or "web". */
+export const askedFrom = (ctx) => fleet.nameOf(ctx.phone?.info?.device) || (ctx.phone ? "phone" : ctx.from || "web");
+
+/** Runs a tool on the device he talks from (the phone turn), logged like fleet runs. */
+async function runHere(tool, args, ctx) {
+  const r = await ctx.phone.run(tool, args);
+  const me = askedFrom(ctx);
+  fleet.log({ src: me, dst: me, tool, args, ok: r.ok, text: r.text });
+  return r;
+}
+
+/** Runs a device tool where `device` says: here, one fleet device, or "all" (every online device that has it). */
+export async function runOn(device, tool, args, ctx) {
+  if (fleet.ALL_WORDS.test(String(device || "").trim().replace(/^(on |to )?(the |my )?/i, ""))) {
+    const here = ctx.phone?.info?.device;
+    const out = await fleet.runAll(tool, args, { skip: here ? [here] : [], from: askedFrom(ctx) });
+    if (ctx.phone && (!Array.isArray(ctx.phone.info?.tools) || ctx.phone.info.tools.includes(tool))) out.unshift({ device: "This device", ...(await runHere(tool, args, ctx)) });
+    if (!out.length) return { ok: false, text: "No online device can do that." };
+    return { ok: out.some((r) => r.ok), text: out.map((r) => `${r.device}: ${r.ok ? r.text || "done" : `failed (${r.text})`}`).join("; "), all: true };
+  }
+  const there = targetDevice(device, ctx);
+  if (!there && !ctx.phone) throw new Error(`Say which device to do it on, or talk from the phone app. Devices: ${fleet.describe()}.`);
+  const r = there ? await fleet.run(there, tool, args, askedFrom(ctx)) : await runHere(tool, args, ctx);
+  return { ...r, there };
+}
+
+/** A device tool's run(): do it here (the phone he talks from), on the named fleet device, or on all; errors reach the model as ERROR. */
 const viaPhone = (tool, map = (a) => a) => async (a, ctx) => {
   const { device, ...rest } = a || {};
   const args = map(rest, ctx);
-  const there = targetDevice(device, ctx);
-  if (!there && !ctx.phone) throw new Error(`Say which device to do it on, or talk from the phone app. Devices: ${fleet.describe()}.`);
-  const r = there ? await fleet.run(there, tool, args) : await ctx.phone.run(tool, args);
-  if (!r.ok) throw new Error(r.text || `${there ? there.name : "the phone"} refused`);
-  ctx.logs?.push(`${there ? there.name : "Phone"}: ${tool.replace(/_/g, " ")}`);
-  return there ? `${there.name}: ${r.text || "Done."}` : r.text || "Done.";
+  const r = await runOn(device, tool, args, ctx);
+  if (!r.ok) throw new Error(r.text || `${r.there ? r.there.name : "the phone"} refused`);
+  ctx.logs?.push(`${r.all ? "All devices" : r.there ? r.there.name : "Phone"}: ${tool.replace(/_/g, " ")}`);
+  return r.there ? `${r.there.name}: ${r.text || "Done."}` : r.text || "Done.";
 };
 
 // ------------------------------------------------------------------ YouTube (no API key: the results page)
@@ -203,7 +227,17 @@ export const PHONE_TOOLS = [
     description: "Play something by name in a music or audiobook app: Symfonium (his music), Audiobookshelf (audiobooks), YouTube Music, Spotify. For a YouTube video use play_youtube.",
     examples: ["play Coldplay on Symfonium", "play my workout playlist", "continue my audiobook", "play Atomic Habits on Audiobookshelf"],
     params: { query: z.string().describe("Song, artist, album, playlist or book"), app: z.string().optional().describe("symfonium (default for music), audiobookshelf, youtube music, spotify") },
-    run: viaPhone("play_media"),
+    run: async (a, ctx) => {
+      // A computer has no music app to drive: play it from YouTube there instead.
+      const there = a.device && !fleet.ALL_WORDS.test(a.device) ? targetDevice(a.device, ctx) : null;
+      if (there && !(there.tools || []).includes("play_media") && (there.tools || []).includes("open_url")) {
+        const hits = await youtubeFind(a.query);
+        if (!hits.length) throw new Error(`No video found for "${a.query}".`);
+        const r = await viaPhone("open_url")({ url: `https://www.youtube.com/watch?v=${hits[0].id}`, app: "youtube", device: a.device }, ctx);
+        return `${r} Playing "${hits[0].title}" on YouTube.`;
+      }
+      return viaPhone("play_media")(a, ctx);
+    },
   },
   {
     ...P, name: "play_youtube", write: true,
@@ -321,15 +355,108 @@ export const PHONE_TOOLS = [
   },
 ];
 
-PHONE_TOOLS.push({
-  group: "phone", name: "list_devices",
-  description: "List Saketh's devices (phone, tablet, computer, watch...) and which are online. Device tools take device: the name or kind of the device to act on.",
-  examples: ["what devices are online", "is my tablet connected", "which devices do I have", "list my devices"],
-  params: {},
-  run: async () => fleet.describe(),
-});
-// Every device tool can act on another device of the fleet.
-for (const t of PHONE_TOOLS) if (t.phone) t.params = { ...t.params, device: z.string().optional().describe("Only to do it on another of his devices: its name or kind (tablet, phone, computer). Omit for the device he is talking from.") };
+PHONE_TOOLS.push(
+  {
+    ...P, name: "ring", write: true,
+    description: "Ring one of his devices loudly to find it (works on silent), or stop the ringing (stop true).",
+    examples: ["find my phone", "where is my tablet", "ring my phone", "make the tablet ring", "stop ringing"],
+    params: { stop: z.boolean().optional() },
+    run: viaPhone("ring"),
+  },
+  {
+    ...P, name: "speak", write: true,
+    description: "Say something out loud on a device (an announcement). device \"all\" says it on every device.",
+    examples: ["say dinner is ready on the tablet", "announce I'm leaving in 5 minutes", "tell everyone the food is here"],
+    params: { text: z.string() },
+    run: viaPhone("speak"),
+  },
+  {
+    ...P, name: "do_not_disturb", write: true,
+    description: "Turn Do Not Disturb on or off (silences notifications and calls except priority ones).",
+    examples: ["turn on do not disturb", "silence my phone", "turn off do not disturb", "dnd off on the tablet"],
+    params: { on: z.boolean() },
+    run: viaPhone("do_not_disturb"),
+  },
+);
+
+/** A device's state: here (the phone turn, or its own fleet link) or a named device. */
+async function stateOf(device, ctx) {
+  const there = device ? targetDevice(device, ctx) : null;
+  if (there) return fleet.state(there, askedFrom(ctx));
+  const here = ctx.phone?.info?.device;
+  if (here && fleet.devices().some((d) => d.id === here && d.online)) return fleet.state(here, askedFrom(ctx));
+  if (!ctx.phone) throw new Error("Say which device.");
+  const r = await runHere("device_state", {}, ctx);
+  try { return { device: "This device", online: true, ...(r.ok ? JSON.parse(r.text) : { error: r.text }) }; } catch { return { device: "This device", online: true, error: "unreadable state" }; }
+}
+
+/** Moves what is playing to another device, at the same point. */
+async function moveMedia(a, ctx) {
+  const here = ctx.phone?.info?.device;
+  const to = a.to ? targetDevice(a.to, ctx) : null; // null: here
+  if (!to && !ctx.phone) throw new Error("Say which device to move it to.");
+  // Where it plays now: the named device, else the playing one (the device he talks from first).
+  let src;
+  if (a.from) src = await stateOf(a.from, ctx);
+  else {
+    const all = await fleet.states(askedFrom(ctx));
+    const cands = all.filter((s) => s.online && s.playing?.title && fleet.devices().find((d) => d.name === s.device)?.id !== to?.id);
+    src = cands.find((s) => s.playing.state === "playing") || cands[0];
+  }
+  if (!src?.playing?.title) throw new Error("Nothing is playing on your devices.");
+  const srcDev = fleet.devices().find((d) => d.name === src.device);
+  if (srcDev && to && srcDev.id === to.id) throw new Error(`It's already playing on ${to.name}.`);
+  if (srcDev && !to && srcDev.id === here) throw new Error("It's already playing on this device.");
+  const p = src.playing;
+  const at = Math.max(0, Math.round((p.position || 0) / 1000));
+  if (srcDev) await fleet.run(srcDev, "media_control", { action: "pause" }, askedFrom(ctx));
+  const query = [p.title, p.artist].filter(Boolean).join(" ");
+  const tools = to ? to.tools || [] : ctx.phone.info?.tools;
+  const youtube = /youtube/i.test(p.app || "") && !/music/i.test(p.app || "");
+  let r;
+  if (!youtube && (!Array.isArray(tools) || tools.includes("play_handoff"))) {
+    r = await runOn(a.to, "play_handoff", { app: p.pkg || p.app || "", query, position_ms: p.position || 0 }, ctx);
+  } else {
+    const hits = await youtubeFind(query);
+    if (!hits.length) throw new Error(`Couldn't find "${query}" to continue it.`);
+    r = await runOn(a.to, "open_url", { url: `https://www.youtube.com/watch?v=${hits[0].id}&t=${at}s`, app: "youtube" }, ctx);
+  }
+  if (!r.ok) throw new Error(r.text);
+  const mm = `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
+  const msg = `Moved ${p.title}${p.artist ? ` by ${p.artist}` : ""} from ${src.device} to ${to ? to.name : "this device"}, at ${mm}.`;
+  ctx.logs?.push("Fleet: move media");
+  return msg;
+}
+
+PHONE_TOOLS.push(
+  {
+    group: "phone", name: "list_devices",
+    description: "List Saketh's devices (phone, tablet, computer, watch...) and which are online. Device tools take device: the name or kind of the device to act on, or \"all\".",
+    examples: ["what devices are online", "is my tablet connected", "which devices do I have", "list my devices"],
+    params: {},
+    run: async () => fleet.describe(),
+  },
+  {
+    group: "phone", name: "device_status",
+    description: "Battery, charging, network, volume and what is playing on one of his devices, or on all of them (omit device).",
+    examples: ["is the tablet charged", "battery on my phone", "what's playing on the tablet", "status of my devices", "how much battery does the laptop have"],
+    params: { device: z.string().optional().describe("Name or kind; omit for all devices") },
+    run: async (a, ctx) => {
+      if (a.device && !fleet.ALL_WORDS.test(a.device)) return fleet.describeState(await stateOf(a.device, ctx));
+      const all = await fleet.states(askedFrom(ctx));
+      return all.length ? all.map(fleet.describeState).join("\n") : "No devices yet.";
+    },
+  },
+  {
+    group: "phone", name: "move_media", write: true,
+    description: "Move what is playing (music, audiobook, video) to another device and continue at the same point. from: only if he names where it plays now.",
+    examples: ["move the music to the tablet", "continue this on my phone", "switch the song to the computer", "play this on the tab instead"],
+    params: { to: z.string().optional().describe("Device to continue on; omit for the one he talks from"), from: z.string().optional() },
+    run: moveMedia,
+  },
+);
+// Every device tool can act on another device of the fleet, or on all of them.
+for (const t of PHONE_TOOLS) if (t.phone) t.params = { ...t.params, device: z.string().optional().describe("Only to do it on another of his devices: its name or kind (tablet, phone, computer), or \"all\". Omit for the device he is talking from.") };
 
 /** Tools never offered to the Claude fallback (message contents stay on the home server). */
 export const CLAUDE_HIDDEN = new Set(["read_messages", "reply_message"]);
@@ -385,14 +512,41 @@ export function splitDevice(text, words = []) {
   return { text: s, device: null };
 }
 
+/**
+ * Fleet commands that name a device inside the sentence: "find my phone", "move the music to the tab",
+ * "pause everything", "announce X", "device status". result: say the tool's own answer.
+ */
+function quickFleet(text, words) {
+  const s = String(text).toLowerCase().replace(/^\s*(hey )?(optimus[,.]?\s+)?(please |can you |could you |would you )?/, "").replace(/[?.!]+$/, "").trim();
+  const isDev = (w) => words.some((x) => x === w.replace(/^(the|my) /, ""));
+  let m;
+  if (/^stop (the )?ring(ing)?$/.test(s)) return { tool: "ring", args: { stop: true, device: "all" }, say: "Stopped.", hub: true };
+  if ((m = s.match(/^(?:find|ring|locate|where(?:'s| is)) (?:my |the )?([\w ]+?)$/)) && isDev(m[1])) return { tool: "ring", args: { device: m[1] }, say: `Ringing the ${m[1]}.`, hub: true };
+  // "play/put" only with this/that/it ("play this on the tab"): "play music on the tab" starts music there instead.
+  if (((m = s.match(/^(?:move|switch|transfer|send|continue|take) (?:the |this |my |that )?(?:music|song|audio|video|playback|audiobook|it|this|that)?(?: instead)? ?(?:to|on|over to) (?:the |my )?([\w ]+?)(?: instead)?$/))
+    || (m = s.match(/^(?:play|put) (?:this|that|it)(?: song| video| music)?(?: instead)? (?:on|to) (?:the |my )?([\w ]+?)(?: instead)?$/))) && isDev(m[1]))
+    return { tool: "move_media", args: { to: m[1] }, result: true, hub: true };
+  if ((m = s.match(/^(pause|stop|mute) (?:on )?(everything|all(?: devices| music| my devices)?|every device|everywhere)$/)))
+    return m[1] === "mute" ? { tool: "set_volume", args: { level: "mute", device: "all" }, say: "Muted everywhere.", hub: true }
+      : { tool: "media_control", args: { action: m[1], device: "all" }, say: "Paused everywhere.", hub: true };
+  if ((m = s.match(/^(?:announce|tell everyone|broadcast) (?:that )?(.+)$/))) return { tool: "speak", args: { text: m[1], device: "all" }, say: "Announced.", hub: true };
+  if (/^(device|devices|fleet) status$|^status of (all )?(my )?devices$/.test(s)) return { tool: "device_status", args: {}, result: true, hub: true };
+  return null;
+}
+
 /** { tool, args, say } for a plain command, or null. words: his device names, for "… on the tablet". */
 export function quickCommand(text, words = []) {
+  if (words.length) { const f = quickFleet(text, words); if (f) return f; }
   const { text: rest, device, bare } = splitDevice(text, words);
+  // "say dinner is ready on the tablet": speak there (only with a device; plain "say X" is talking to Optimus).
+  const sayIt = device && rest.trim().match(/^(?:hey\s+)?(?:optimus[,.]?\s+)?(?:say|announce|tell (?:them|everyone))\s+(?:that\s+)?(.+)$/i);
+  if (sayIt) return { tool: "speak", args: { text: sayIt[1], device }, say: fleet.ALL_WORDS.test(device) ? "Said everywhere." : `Said on the ${device}.` };
   const q = quickCore(rest);
   if (!q) return null;
   if (!device) return q;
   if (bare && !["media_control", "screen_action", "set_volume"].includes(q.tool)) return null;
-  return { ...q, args: { ...q.args, device }, say: q.say.replace(/\.$/, ` on the ${device}.`) };
+  const where = fleet.ALL_WORDS.test(device) ? " everywhere." : ` on the ${device}.`;
+  return { ...q, args: { ...q.args, device }, say: q.say.replace(/\.$/, where) };
 }
 
 function quickCore(text) {

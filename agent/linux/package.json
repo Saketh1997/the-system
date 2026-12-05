@@ -1,0 +1,8 @@
+{
+  "name": "optimus-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Optimus fleet agent for Linux computers and Raspberry Pi (docs/fleet.md)",
+  "dependencies": { "ws": "^8.23.1" }
+}

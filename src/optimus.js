@@ -15,6 +15,7 @@ const LOCAL_LABEL = `${/qwen3\.5/.test(QWEN_MODEL) ? "Qwen 3.5 4B" : "Qwen 4B"} 
 import { forVoice, stripLabel } from "./spoken.js";
 import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
 import * as fleet from "./fleet.js";
+import { matchRoutine } from "./routines.js";
 import { sessionFor, sessionHistory, addTurn, setLesson, getLesson, openLesson, lastTaskId, lastLessonCard, lessonProgress } from "./sessions.js";
 import { getTask, findTasks, setTaskDone } from "./quests.js";
 
@@ -528,12 +529,14 @@ async function runOnce(userText, date, voice = false, phone = null) {
   ctx.sessionId = session.id;
   // Plain phone commands ("close the app", "pause", "next song", "play music") run directly.
   // "… on the tablet": the same commands on another device of the fleet, from any device.
-  const quick = quickCommand(userText, fleet.deviceWords());
-  if (quick && (phone || quick.args.device) && offerable(toolbox.get(quick.tool), ctx)) {
+  // A routine said by one of its phrases ("goodnight", "study mode") runs as is.
+  const routine = matchRoutine(userText);
+  const quick = routine ? { tool: "run_routine", args: { name: routine.name }, result: true, hub: true } : quickCommand(userText, fleet.deviceWords());
+  if (quick && (phone || quick.args.device || quick.hub) && offerable(toolbox.get(quick.tool), ctx)) {
     const r = await toolbox.call(quick.tool, quick.args, ctx);
     // The phone says what it did ("Playing on Symfonium.", "Asked YouTube to play."): say that, it names the app.
     const phoneSaid = r.ok && !quick.args.device && /^(Playing on|Asked|Sent|.* is open)/.test(r.text) ? r.text : null;
-    const reply = r.ok ? phoneSaid || quick.say : `That didn't work. ${r.text.replace(/^\w+ failed: /, "")}`;
+    const reply = r.ok ? (quick.result ? r.text : phoneSaid || quick.say) : `That didn't work. ${r.text.replace(/^\w+ failed: /, "")}`;
     console.log(`[optimus] quick ${quick.tool}${JSON.stringify(quick.args)} ${r.ok ? "ok" : "FAILED: " + r.text.slice(0, 120)}`);
     logs.push("Quick command");
     store.addMessage("user", userText);

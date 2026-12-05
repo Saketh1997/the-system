@@ -1,0 +1,13 @@
+# systemd user unit: cp optimus-agent.service ~/.config/systemd/user/ && systemctl --user enable --now optimus-agent
+# (edit ExecStart if the agent lives elsewhere; `loginctl enable-linger` keeps it running without a login)
+[Unit]
+Description=Optimus fleet agent
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/env node %h/LLM_Projects/the-system/agent/linux/optimus-agent.mjs
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

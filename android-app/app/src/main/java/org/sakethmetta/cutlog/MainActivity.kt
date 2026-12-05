@@ -39,6 +39,11 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -68,7 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.sakethmetta.cutlog.ui.Backdrop
-import org.sakethmetta.cutlog.ui.OptimusScreen
+import org.sakethmetta.cutlog.ui.FleetPage
 import org.sakethmetta.cutlog.ui.DingOverlay
 import org.sakethmetta.cutlog.ui.DisplayScreen
 import org.sakethmetta.cutlog.ui.LiftScreen
@@ -235,7 +240,7 @@ class MainActivity : ComponentActivity() {
 
     private enum class Tab(val title: String, val icon: ImageVector) {
         Status("Status", Icons.Filled.Star), Today("Today", Icons.Filled.Restaurant), Lift("Lift", Icons.Filled.FitnessCenter),
-        Optimus("Optimus", Icons.Filled.Forum), Trends("Trends", Icons.AutoMirrored.Filled.ShowChart),
+        Trends("Trends", Icons.AutoMirrored.Filled.ShowChart),
     }
 
     @Composable
@@ -250,19 +255,22 @@ class MainActivity : ComponentActivity() {
         // The header and nav bar are opaque; content is padded by their measured height so nothing sits under them.
         val density = androidx.compose.ui.platform.LocalDensity.current
         var topH by remember { mutableStateOf(112.dp) }
-        var bottomH by remember { mutableStateOf(80.dp) }
+        var fleet by rememberSaveable { mutableStateOf(false) }
+        // System is the main page; the others are behind the menu (☰). No chat page: Optimus is heard, and what he
+        // says shows in his popup (or, without "Display over other apps", in the card at the bottom here).
         Box(Modifier.fillMaxSize()) {
-            val pad = PaddingValues(start = 16.dp, end = 16.dp, top = topH + 8.dp, bottom = bottomH + 12.dp)
+            val pad = PaddingValues(start = 16.dp, end = 16.dp, top = topH + 8.dp, bottom = 100.dp)
             when (tab) {
                 Tab.Status -> StatusScreen(vm, pad)
                 Tab.Today -> TodayScreen(vm, pad) { vm.syncHealth() }
                 Tab.Lift -> LiftScreen(vm, pad)
-                Tab.Optimus -> OptimusScreen(vm, PaddingValues(top = topH, bottom = bottomH), OptimusLive.state, OptimusLive.heard, wakeOn, ::toggleTalk, ::interruptTalk) { wakeOn = it; setWake(it) }
                 Tab.Trends -> TrendsScreen(vm, pad)
             }
-            TopBar(tab, pending, onSettings = { settings = true }, onHeight = { topH = with(density) { it.toDp() } })
-            BottomBar(tab, onHeight = { bottomH = with(density) { it.toDp() } }) { tab = it }
+            TopBar(tab, pending, onSettings = { settings = true }, onTab = { tab = it }, onFleet = { fleet = true }, onHeight = { topH = with(density) { it.toDp() } })
+            ReplyCard()
+            TalkButton(OptimusLive.state, ::toggleTalk, ::interruptTalk)
         }
+        if (fleet) FleetPage { fleet = false }
         if (settings) SettingsDialog(
             vm, Health.available(this),
             SettingsActions(
@@ -274,12 +282,15 @@ class MainActivity : ComponentActivity() {
                 onAddWidget = { pinWidget() },
                 onPickFace = { face.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onVoiceTest = { current?.stop(); current = talker().also { it.speak("Hello Saketh. This is Optimus, speaking from the phone. Ready when you are.") {} } },
+                wakeOn = wakeOn,
+                onWake = { wakeOn = it; setWake(it) },
             ),
         ) { settings = false }
     }
 
     @Composable
-    private fun TopBar(tab: Tab, pending: Int, onSettings: () -> Unit, onHeight: (Int) -> Unit) {
+    private fun TopBar(tab: Tab, pending: Int, onSettings: () -> Unit, onTab: (Tab) -> Unit, onFleet: () -> Unit, onHeight: (Int) -> Unit) {
+        var menu by remember { mutableStateOf(false) }
         Column(
             Modifier.fillMaxWidth()
                 .onSizeChanged { onHeight(it.height) }
@@ -287,6 +298,24 @@ class MainActivity : ComponentActivity() {
                 .statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Icon(Icons.Filled.Menu, "Menu", tint = Sys.cyan, modifier = Modifier.size(26.dp).clickable { menu = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(Sys.void)) {
+                        Tab.entries.forEach { t ->
+                            DropdownMenuItem(
+                                text = { Text(t.title.uppercase(), style = label, color = if (t == tab) Sys.cyan else Sys.text) },
+                                leadingIcon = { Icon(t.icon, null, tint = if (t == tab) Sys.cyan else Sys.dim) },
+                                onClick = { menu = false; onTab(t) },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("FLEET", style = label, color = Sys.text) },
+                            leadingIcon = { Icon(Icons.Filled.Monitor, null, tint = Sys.dim) },
+                            onClick = { menu = false; onFleet() },
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
                 Text("[ THE SYSTEM ]", style = label, color = Sys.cyan)
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.size(7.dp).background(if (vm.offline) Sys.warn else Sys.good, CircleShape))
@@ -301,7 +330,7 @@ class MainActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(8.dp))
             // Optimus always logs to today, so it has no day picker.
-            if (tab != Tab.Status && tab != Tab.Trends && tab != Tab.Optimus) {
+            if (tab != Tab.Status && tab != Tab.Trends) {
                 val isToday = vm.date == vm.today
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.ChevronLeft, "Previous day", tint = Sys.cyan, modifier = Modifier.size(32.dp).clickable { vm.shiftDate(-1) })
@@ -319,28 +348,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Talk to Optimus from any page: tap to start or end; while he speaks, tap to cut him short. */
     @Composable
-    private fun BottomBar(tab: Tab, onHeight: (Int) -> Unit, onTab: (Tab) -> Unit) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .onSizeChanged { onHeight(it.height) }
-                    .background(Sys.void)
-                    .navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+    private fun TalkButton(state: String, onTalk: () -> Unit, onInterrupt: () -> Unit) {
+        Box(Modifier.fillMaxSize().navigationBarsPadding().padding(20.dp), contentAlignment = Alignment.BottomEnd) {
+            val active = OptimusLive.inConversation
+            Box(
+                Modifier.size(62.dp)
+                    .background(if (active) Color(0x5500B4FF) else Color(0xEE0A1626), CircleShape)
+                    .border(1.dp, if (active) Sys.cyan else Sys.edgeDim, CircleShape)
+                    .clickable { if (state == "speaking") onInterrupt() else onTalk() },
+                contentAlignment = Alignment.Center,
             ) {
-                Tab.entries.forEach { t ->
-                    val on = t == tab
-                    Column(
-                        Modifier.weight(1f).clickable { onTab(t) }.padding(vertical = 4.dp)
-                            .then(if (on) Modifier.border(1.dp, Sys.edgeDim, androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).background(Color(0x2200B4FF)) else Modifier)
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(t.icon, t.title, tint = if (on) Sys.cyan else Sys.faint, modifier = Modifier.size(22.dp))
-                        Text(t.title.uppercase(), style = label, fontSize = 9.sp, color = if (on) Sys.cyan else Sys.faint)
-                    }
-                }
+                Icon(if (state == "speaking") Icons.Filled.RecordVoiceOver else Icons.Filled.Mic, "Talk to Optimus", tint = Sys.cyan, modifier = Modifier.size(28.dp))
             }
+        }
+    }
+
+    /** What Optimus hears and says, at the bottom of the app, only when his popup can't be drawn over apps. */
+    @Composable
+    private fun ReplyCard() {
+        if (!OptimusLive.inConversation || android.provider.Settings.canDrawOverlays(this)) return
+        val text = when (OptimusLive.state) {
+            "speaking" -> OptimusLive.reply
+            "thinking" -> "Thinking…"
+            else -> OptimusLive.heard.ifBlank { "Listening…" }
+        }
+        Box(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 16.dp, end = 96.dp, bottom = 20.dp), contentAlignment = Alignment.BottomStart) {
+            Text(text, color = Sys.text, fontSize = 14.sp,
+                modifier = Modifier.background(Color(0xF00A1626), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .border(1.dp, Sys.edgeDim, androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(12.dp))
         }
     }
 
