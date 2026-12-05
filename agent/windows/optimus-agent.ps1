@@ -50,8 +50,10 @@ if ($Install) {
   $target = Join-Path $Dir 'optimus-agent.ps1'
   if ($PSCommandPath -ne $target) { Copy-Item -Force $PSCommandPath $target }
   # A .vbs launcher runs PowerShell with no window at all (a hidden PowerShell window still flashes).
-  $cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$target"""
-  "CreateObject(""Wscript.Shell"").Run ""$($cmd -replace '"', '""')"", 0, False" | Set-Content -Path $StartupLink -Encoding ASCII
+  # VBScript: Run "powershell.exe ... -File ""<path>""", 0, False  (a quote inside a VBScript string is doubled)
+  $q = [char]34
+  $run = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $q$q$target$q$q"
+  "CreateObject(${q}Wscript.Shell${q}).Run $q$run$q, 0, False" | Set-Content -Path $StartupLink -Encoding ASCII
   Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$StartupLink`""
   Write-Host "Installed: starts at login ($StartupLink) and is running now. Log: $LogFile"
   exit 0
