@@ -10,3 +10,5 @@ build/
 .gradle/
 .kotlin/
 *.apk
+# app build offered for auto-update (android-app/build.sh)
+dist/

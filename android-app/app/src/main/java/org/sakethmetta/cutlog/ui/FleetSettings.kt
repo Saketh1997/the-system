@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,7 +71,8 @@ fun FleetSettings(vm: AppVM) {
 }
 
 /**
- * The fleet page: the kill switch, every device with its state and quick buttons (play/pause, volume, ring),
+ * The fleet page: the kill switch, a device picker with that device's state and one set of controls (media, volume,
+ * ring, screen, Do Not Disturb),
  * rename / block / forget, adding a computer or board with a pairing code, routines, and the action log.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,6 +91,9 @@ fun FleetPage(onClose: () -> Unit) {
     var code by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
+    val me = remember { Repo.get(ctx).prefs.deviceId }
+    var picked by remember { mutableStateOf<String?>(me) }
+    var menu by remember { mutableStateOf(false) }
 
     LaunchedEffect(tick) {
         runCatching {
@@ -116,30 +122,69 @@ fun FleetPage(onClose: () -> Unit) {
                     }
                     msg?.let { Text(it, color = Sys.cyan, fontSize = 12.sp); Spacer(Modifier.height(6.dp)) }
 
-                    Text("DEVICES", style = label, color = Sys.dim)
+                    Text("DEVICE", style = label, color = Sys.dim)
+                    Spacer(Modifier.height(6.dp))
                     if (devices.isEmpty()) Hint("No devices yet.")
-                    devices.forEach { d ->
+                    // One device at a time: picked from the list (this device first), with one set of controls.
+                    val d = devices.firstOrNull { it.optString("id") == picked } ?: devices.firstOrNull()
+                    if (d != null) {
                         val id = d.optString("id")
                         val s = states[d.optString("name")]
                         val online = d.optBoolean("online")
                         val blocked = d.optBoolean("blocked")
-                        Spacer(Modifier.height(8.dp))
-                        Text("${d.optString("name")} · ${d.optString("kind")} · ${if (blocked) "blocked" else if (online) "online" else "offline"}${if (d.optBoolean("paired")) " · paired" else ""}",
-                            color = if (online) Sys.text else Sys.dim, fontSize = 14.sp)
-                        s?.let { Text(stateLine(it), color = Sys.dim, fontSize = 11.sp) }
-                        if (online) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SysChip("Play") { run(d, "media_control", JSONObject().put("action", "play")) }
-                            SysChip("Pause") { run(d, "media_control", JSONObject().put("action", "pause")) }
-                            SysChip("Vol −") { run(d, "set_volume", JSONObject().put("level", "down")) }
-                            SysChip("Vol +") { run(d, "set_volume", JSONObject().put("level", "up")) }
-                            SysChip(if (s?.optBoolean("ringing") == true) "Stop ring" else "Ring") {
-                                run(d, "ring", JSONObject().put("stop", s?.optBoolean("ringing") == true))
+                        val tools = d.optJSONArray("tools")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }
+                        fun can(t: String) = tools == null || t in tools
+                        Box {
+                            SysButton("${d.optString("name")} · ${status(d)}  ▾", Modifier.fillMaxWidth(), primary = false) { menu = true }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                devices.forEach { o ->
+                                    DropdownMenuItem(
+                                        text = { Text("${o.optString("name")} · ${o.optString("kind")} · ${status(o)}${if (o.optString("id") == me) " (this device)" else ""}") },
+                                        onClick = { picked = o.optString("id"); menu = false; renaming = null },
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(s?.let { stateLine(it) } ?: if (online) "…" else "offline", color = Sys.dim, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        if (online && !blocked) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (can("media_control")) {
+                                    SysChip("⏮ Prev") { run(d, "media_control", JSONObject().put("action", "previous")) }
+                                    SysChip("▶ Play") { run(d, "media_control", JSONObject().put("action", "play")) }
+                                    SysChip("⏸ Pause") { run(d, "media_control", JSONObject().put("action", "pause")) }
+                                    SysChip("⏭ Next") { run(d, "media_control", JSONObject().put("action", "next")) }
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (can("set_volume")) {
+                                    SysChip("Vol −") { run(d, "set_volume", JSONObject().put("level", "down")) }
+                                    SysChip("Vol +") { run(d, "set_volume", JSONObject().put("level", "up")) }
+                                    val muted = s?.optBoolean("muted") == true
+                                    SysChip(if (muted) "Unmute" else "Mute") { run(d, "set_volume", JSONObject().put("level", if (muted) "unmute" else "mute")) }
+                                }
+                                if (can("ring")) {
+                                    val ringing = s?.optBoolean("ringing") == true
+                                    SysChip(if (ringing) "Stop ring" else "Ring") { run(d, "ring", JSONObject().put("stop", ringing)) }
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (can("screen_action")) {
+                                    if (d.optString("kind") != "computer") SysChip("Screen on") { run(d, "screen_action", JSONObject().put("action", "wake")) }
+                                    SysChip(if (d.optString("kind") == "computer") "Lock" else "Screen off") { run(d, "screen_action", JSONObject().put("action", "lock")) }
+                                }
+                                if (can("do_not_disturb")) {
+                                    val dnd = s?.optBoolean("dnd") == true
+                                    SysChip(if (dnd) "DND off" else "DND on") { run(d, "do_not_disturb", JSONObject().put("on", !dnd)) }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SysChip("Rename") { renaming = id; newName = d.optString("name") }
                             SysChip(if (blocked) "Unblock" else "Block") { call("POST", "/api/fleet/${enc(id)}/block", JSONObject().put("blocked", !blocked)) }
-                            SysChip("Forget") { call("DELETE", "/api/fleet/${enc(id)}") { msg = "Forgot ${d.optString("name")}." } }
+                            SysChip("Forget") { call("DELETE", "/api/fleet/${enc(id)}") { msg = "Forgot ${d.optString("name")}."; picked = null } }
                         }
                         if (renaming == id) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SysField(newName, { newName = it }, "New name", Modifier.weight(1f))
@@ -184,6 +229,8 @@ fun FleetPage(onClose: () -> Unit) {
         }
     }
 }
+
+private fun status(d: JSONObject) = if (d.optBoolean("blocked")) "blocked" else if (d.optBoolean("online")) "online" else "offline"
 
 private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 

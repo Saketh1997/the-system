@@ -235,6 +235,12 @@ class OptimusService : Service() {
         restoreVolume()
     }
 
+    private fun chime() {
+        runCatching {
+            ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70).apply { startTone(ToneGenerator.TONE_PROP_ACK, 150); main.postDelayed({ release() }, 400) }
+        }
+    }
+
     private fun beginConversation(chime: Boolean) {
         quietAudio()
         stopWake()
@@ -244,9 +250,7 @@ class OptimusService : Service() {
         notifyState()
         (talker() as? NaturalSpeaker)?.warm()
         val go: () -> Unit = {
-            if (chime) runCatching {
-                ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70).apply { startTone(ToneGenerator.TONE_PROP_ACK, 150); main.postDelayed({ release() }, 400) }
-            }
+            if (chime) chime()
             // Let the chime finish so the recognizer doesn't hear it.
             main.postDelayed({ if (OptimusLive.state == "listening") listen() }, if (chime) 350L else 0L)
             Unit
@@ -276,6 +280,9 @@ class OptimusService : Service() {
                 val said = text.trim()
                 if (said.isBlank()) { listen(); return }
                 if (ENDINGS.matches(said)) { endConversation(); return }
+                // Just "Optimus": he thought it had stopped listening. Say "I'm here" with the chime and listen on,
+                // instead of sending the name to the server as a question.
+                if (WAKE_ONLY.matches(said)) { chime(); main.postDelayed({ if (OptimusLive.state == "listening") listen() }, 350L); return }
                 OptimusLive.lastHeard = said
                 think(said)
             }
@@ -335,7 +342,7 @@ class OptimusService : Service() {
         if (error != null) OptimusLive.error = error
         OptimusLive.state = "off"
         popup.hide()
-        idle()
+        main.postDelayed({ if (!OptimusLive.inConversation) idle() }, 400L)
     }
 
     private fun shutdown() {
@@ -435,6 +442,7 @@ class OptimusService : Service() {
         fun volumeOurs(now: Int, lowered: Int, saved: Int) = kotlin.math.abs(now - lowered) <= 1 || now == saved
 
         /** Ends a conversation: "stop", "that's all", "goodbye", "thanks Optimus", "never mind". */
+        val WAKE_ONLY = Regex("""^\s*((hey|hi|ok(ay)?)\s+)?(optimus|optimist|optimum)[\s,.!?。]*$""", RegexOption.IGNORE_CASE)
         val ENDINGS = Regex("""^\s*(ok(ay)?\s+)?(stop|that'?s (all|it)|good ?bye|bye|thanks?( you)?|never ?mind|cancel|go to sleep|ストップ|キャンセル)([\s,]+optimus)?[\s.!。]*$""", RegexOption.IGNORE_CASE)
 
         /** Starts the service from the app (the app must be in the foreground: Android's rule for microphone services). */

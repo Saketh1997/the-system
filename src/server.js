@@ -207,6 +207,16 @@ app.post("/api/optimus/phone", wrap(async (req, res) => {
 
 // The fleet: his devices and whether they are online; run one device tool on one device (for testing and the web app).
 app.get("/api/fleet", wrap((_req, res) => res.json(fleet.devices())));
+// App updates: the app asks for the newest version, then downloads the APK (both need the app token).
+app.get("/api/app/latest", wrap((_req, res) => {
+  const l = fleet.appLatest();
+  if (!l) return res.status(404).json({ error: "No app build on the server." });
+  res.json(l);
+}));
+app.get("/api/app/apk", wrap((_req, res) => {
+  if (!fleet.appLatest()) return res.status(404).json({ error: "No app build on the server." });
+  res.type("application/vnd.android.package-archive").sendFile(path.join(fleet.DIST_DIR, "the-system.apk"));
+}));
 app.get("/api/fleet/status", wrap(async (_req, res) => res.json({ off: fleet.isOff(), devices: await fleet.states("app") })));
 app.get("/api/fleet/log", wrap((req, res) => res.json(fleet.recentLog(req.query.limit))));
 app.post("/api/fleet/off", wrap((req, res) => res.json(fleet.setOff(req.body?.off === true))));

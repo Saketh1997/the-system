@@ -10,13 +10,17 @@
 // Auth on the upgrade request ("Authorization: Bearer <token>"): the app token (phones and tablets running The System),
 // or a device token from pairing (computers, boards): fleet-only, bound to one device id, revocable on its own.
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import { db, getMeta, setMeta } from "./db.js";
 
 const RUN_TIMEOUT_MS = Number(process.env.FLEET_TIMEOUT_MS || 30_000);
 // Devices ping every 80 s (keeps Cloudflare's 100 s idle timeout from closing the link; fewer radio wake-ups
 // than pinging from here). The hub drops a link that sent nothing for QUIET_MS.
-const SWEEP_MS = 60_000;
+const SWEEP_MS = 15_000;
+const NUDGE_MS = Number(process.env.FLEET_NUDGE_MS || 45_000);
 const QUIET_MS = Number(process.env.FLEET_QUIET_MS || 200_000);
 const PAIR_MS = 10 * 60_000;
 export const KINDS = ["phone", "tablet", "computer", "watch", "speaker", "board"];
@@ -38,6 +42,44 @@ db.exec(`CREATE TABLE IF NOT EXISTS fleet_log (
 )`);
 
 const live = new Map(); // id -> { ws, info, pending: Map<runId, resolve> }
+
+// ---- updates. The app's newest APK sits in dist/ (android-app/build.sh writes it, deploy.sh copies it); the agents'
+// newest scripts are agent/windows/optimus-agent.ps1 and agent/linux/optimus-agent.mjs. Devices update themselves.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const DIST_DIR = process.env.DIST_DIR || path.join(ROOT, "dist");
+const AGENT_DIR = process.env.AGENT_DIR || path.join(ROOT, "agent");
+const AGENTS = {
+  "windows-agent": { file: "windows/optimus-agent.ps1", version: /^\$Version = '([\d.]+)'/m },
+  "linux-agent": { file: "linux/optimus-agent.mjs", version: /^const VERSION = "([\d.]+)"/m },
+};
+
+/** The newest app build: { versionCode, versionName, sha256, size } from dist/app.json, or null. */
+export function appLatest() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(DIST_DIR, "app.json"), "utf8"));
+    return fs.existsSync(path.join(DIST_DIR, "the-system.apk")) && Number(j.versionCode) > 0 ? j : null;
+  } catch { return null; }
+}
+
+/** "1.10" > "1.9": compares dotted version numbers. */
+export function newer(a, b) {
+  const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+/** For an agent that says app "windows-agent 1.0": its newer script { version, file (base64), sha256 }, or null. */
+export function agentUpdate(app) {
+  const [kind, version] = String(app || "").split(" ");
+  const a = AGENTS[kind];
+  if (!a || !version) return null;
+  try {
+    const bytes = fs.readFileSync(path.join(AGENT_DIR, a.file));
+    const latest = (bytes.toString("utf8").match(a.version) || [])[1];
+    if (!latest || !newer(latest, version)) return null;
+    return { version: latest, file: bytes.toString("base64"), sha256: crypto.createHash("sha256").update(bytes).digest("hex") };
+  } catch { return null; }
+}
 let known = null; // id -> { id, name, kind, aliases, tools, seen }
 
 function loadKnown() {
@@ -144,7 +186,13 @@ export function run(device, tool, args = {}, from = null) {
   if (isOff()) return Promise.resolve(done({ ok: false, text: "The fleet is switched off." }));
   const conn = live.get(d.id);
   if (!conn) return Promise.resolve(done({ ok: false, text: `${d.name} is offline.` }));
-  if (Array.isArray(d.tools) && !d.tools.includes(tool)) return Promise.resolve(done({ ok: false, text: `${d.name} can't do ${tool.replace(/_/g, " ")}.` }));
+  if (Array.isArray(d.tools) && !d.tools.includes(tool)) {
+    const what = tool.replace(/_/g, " ");
+    const text = d.kind === "phone" || d.kind === "tablet"
+      ? `The ${d.name.toLowerCase()} has an old version of The System app, without ${what}. Install the new app on the ${d.name.toLowerCase()} and it will work.`
+      : `${d.name} can't do ${what}.`;
+    return Promise.resolve(done({ ok: false, text }));
+  }
   const id = crypto.randomUUID();
   return new Promise((res) => {
     const timer = setTimeout(() => { conn.pending.delete(id); res(done({ ok: false, text: `${d.name} did not answer in time.` })); }, RUN_TIMEOUT_MS);
@@ -283,9 +331,16 @@ export function attach(server, appToken) {
     }
     wss.handleUpgrade(req, socket, head, (ws) => connected(ws, bound));
   });
+  // A device asleep (a tablet without a wake lock) cannot send its own 80 s ping, and Cloudflare closes a link quiet for
+  // 100 s. So a link quiet for NUDGE_MS gets a ping from here: the packet wakes the device's Wi-Fi, its WebSocket answers
+  // with a pong, and the link stays up. Devices that ping on their own (awake) never reach NUDGE_MS, so they get none.
   const beat = setInterval(() => {
     const now = Date.now();
-    for (const ws of wss.clients) if (now - (ws.heard || 0) > QUIET_MS) ws.terminate();
+    for (const ws of wss.clients) {
+      const quiet = now - (ws.heard || 0);
+      if (quiet > QUIET_MS) ws.terminate();
+      else if (quiet > NUDGE_MS) try { ws.ping(); } catch {}
+    }
   }, SWEEP_MS);
   beat.unref?.();
   return wss;
@@ -309,8 +364,11 @@ function connected(ws, bound) {
         me = info;
         clearTimeout(helloTimer);
         live.set(info.id, { ws, info, pending: old?.pending || new Map() });
-        ws.send(JSON.stringify({ type: "welcome", id: info.id, name: info.name }));
-        console.log(`[fleet] ${info.name} (${info.kind}) online, ${info.tools.length} tools`);
+        // latest: the newest app build, so a phone or tablet on an older one updates itself right away.
+        ws.send(JSON.stringify({ type: "welcome", id: info.id, name: info.name, latest: appLatest()?.versionCode || 0 }));
+        console.log(`[fleet] ${info.name} (${info.kind}) online, ${info.tools.length} tools${info.app ? `, ${info.app}` : ""}`);
+        const up = agentUpdate(info.app);
+        if (up) { ws.send(JSON.stringify({ type: "update", ...up })); console.log(`[fleet] ${info.name}: sent agent ${up.version}`); }
       } catch (e) { ws.close(4003, e.message.slice(0, 100)); }
       return;
     }

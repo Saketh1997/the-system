@@ -82,7 +82,10 @@ class FleetService : Service() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             val m = runCatching { JSONObject(text) }.getOrNull() ?: return
             when (m.optString("type")) {
-                "welcome" -> main.post { backoff = MIN_BACKOFF; FleetLive.state = "online"; FleetLive.detail = m.optString("name") }
+                "welcome" -> {
+                    main.post { backoff = MIN_BACKOFF; FleetLive.state = "online"; FleetLive.detail = m.optString("name") }
+                    if (m.optLong("latest") > BuildConfig.VERSION_CODE) Updater.check(this@FleetService, force = true)
+                }
                 "run" -> work.execute {
                     val r = runCatching { PhoneActions(this@FleetService).run(m.optString("tool"), m.optJSONObject("args") ?: JSONObject()) }
                         .getOrElse { PhoneActions.Result(false, "Failed: ${it.message}") }

@@ -363,13 +363,21 @@ class PhoneActions(private val ctx: Context) {
     }
 
     private fun screen(action: String): Result {
-        val svc = OptimusAccessibility.instance ?: return needs("Screen control (accessibility)")
+        if (action == "wake" || action == "on") {
+            // Lights the screen (the lock screen shows; it does not unlock). The screen then times out as usual.
+            val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+            @Suppress("DEPRECATION")
+            pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "optimus:wake").acquire(3000)
+            return ok("Screen on.")
+        }
+        val svc = OptimusAccessibility.instance
+            ?: return needs("Screen control: turn on The System in Settings > Accessibility on this device")
         val g = when (action) {
             "home" -> AccessibilityService.GLOBAL_ACTION_HOME
             "back" -> AccessibilityService.GLOBAL_ACTION_BACK
             "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
             "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
-            "lock" -> if (Build.VERSION.SDK_INT >= 28) AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN else return fail("Locking needs Android 9.")
+            "lock", "off" -> if (Build.VERSION.SDK_INT >= 28) AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN else return fail("Locking needs Android 9.")
             else -> return fail("Unknown screen action $action.")
         }
         return if (svc.performGlobalAction(g)) ok(if (action == "home") "Went home; the app is closed off screen." else "Done: $action.")

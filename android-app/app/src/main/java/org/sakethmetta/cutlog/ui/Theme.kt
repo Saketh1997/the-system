@@ -190,9 +190,9 @@ fun SysButton(text: String, modifier: Modifier = Modifier, primary: Boolean = tr
     val c = if (!enabled) Sys.faint else if (primary) Sys.electric else Sys.dim
     Box(
         modifier
-            .clip(RoundedCornerShape(3.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (primary && enabled) Color(0x3300B4FF) else Color.Transparent)
-            .border(1.dp, c, RoundedCornerShape(3.dp))
+            .border(1.dp, c, RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
@@ -203,9 +203,9 @@ fun SysButton(text: String, modifier: Modifier = Modifier, primary: Boolean = tr
 fun SysChip(text: String, modifier: Modifier = Modifier, selected: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier
-            .clip(RoundedCornerShape(3.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Color(0x4400B4FF) else Color(0x22061A33))
-            .border(1.dp, if (selected) Sys.cyan else Sys.edgeDim, RoundedCornerShape(3.dp))
+            .border(1.dp, if (selected) Sys.cyan else Sys.edgeDim, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
     ) { Text(text, color = if (selected) Sys.cyan else Sys.text, fontSize = 13.sp) }

@@ -41,6 +41,8 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     @Volatile private var running = false
     @Volatile private var wanted = false
     private var thread: Thread? = null
+    /** Failed starts in a row (mic busy right after a conversation): retried a few times instead of going deaf. */
+    @Volatile private var failures = 0
 
     val listening get() = running
 
@@ -111,6 +113,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                     return x
                 }
                 rec.startRecording()
+                failures = 0
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) continue
@@ -160,6 +163,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
             } catch (t: Throwable) {
                 Log.w("WakeWord", "stopped: ${t.message}")
                 running = false
+                if (wanted && ++failures <= RETRIES) main.postDelayed({ if (wanted && !running) start(l) }, RETRY_MS * failures)
             } finally {
                 rec?.let { runCatching { it.stop() }; it.release() }
             }
@@ -183,6 +187,8 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
 
     companion object {
         const val RATE = 16000
+        private const val RETRIES = 6
+        private const val RETRY_MS = 500L
         /** Gate opens at this many times the background level (or MIN_RMS, about -54 dBFS), stays open 2 s. */
         private const val GATE_RATIO = 1.8f
         private const val MIN_RMS = 0.001f

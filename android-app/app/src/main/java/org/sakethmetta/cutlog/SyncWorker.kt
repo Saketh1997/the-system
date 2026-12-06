@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
  */
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
+        Updater.check(applicationContext) // at most every 6 hours
         val ctx = applicationContext
         val repo = Repo.get(ctx)
         if (!repo.prefs.configured) return Result.success()

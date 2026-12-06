@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
-const VERSION = "1.0";
+const VERSION = "1.1";
 const DIR = path.join(os.homedir(), ".config", "optimus-agent");
 const CFG = path.join(DIR, "config.json");
 const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
@@ -158,6 +158,7 @@ function connect() {
   ws.on("message", async (data) => {
     let m; try { m = JSON.parse(String(data)); } catch { return; }
     if (m.type === "welcome") { backoff = 5_000; log(`connected as ${m.name}`); return; }
+    if (m.type === "update") return selfUpdate(m);
     if (m.type !== "run") return;
     const f = TOOLS[m.tool];
     const r = f ? await f(m.args || {}).catch((e) => ({ ok: false, text: `Failed: ${e.message}` })) : { ok: false, text: `This computer can't do ${m.tool}.` };
@@ -168,4 +169,18 @@ function connect() {
   ws.on("close", (code, reason) => again(`${code} ${reason}`));
   ws.on("error", (e) => log(`link error: ${e.message}`)); // close follows
 }
+/** A newer agent from the hub: write it over this file and restart (systemd's Restart=always starts it again; run by
+ *  hand, it starts a new copy). A git checkout is left alone: there, git is how the agent changes. */
+function selfUpdate(m) {
+  const me = new URL(import.meta.url).pathname;
+  let dir = path.dirname(me);
+  for (let i = 0; i < 4; i++, dir = path.dirname(dir)) if (fs.existsSync(path.join(dir, ".git"))) { log(`update ${m.version} skipped: running from a git checkout`); return; }
+  const bytes = Buffer.from(String(m.file || ""), "base64");
+  if (crypto.createHash("sha256").update(bytes).digest("hex") !== m.sha256) { log(`update ${m.version} ignored: checksum does not match`); return; }
+  fs.writeFileSync(me, bytes);
+  log(`updated to ${m.version}; restarting`);
+  if (!process.env.INVOCATION_ID) spawn(process.execPath, [me, ...process.argv.slice(2)], { detached: true, stdio: "ignore" }).unref();
+  process.exit(0);
+}
+
 connect();

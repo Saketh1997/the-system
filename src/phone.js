@@ -276,17 +276,17 @@ export const PHONE_TOOLS = [
   },
   {
     ...P, name: "screen_action", write: true,
-    description: "Act on the screen: home (closes the app on screen), back, recents, notifications, lock.",
+    description: "Act on the screen: home (closes the app on screen), back, recents, notifications, lock (turns the screen off), wake (turns the screen on).",
     examples: ["close this app", "go home", "go back", "show recent apps", "lock the phone", "pull down notifications"],
-    params: { action: z.enum(["home", "back", "recents", "notifications", "lock"]) },
+    params: { action: z.enum(["home", "back", "recents", "notifications", "lock", "wake"]) },
     run: viaPhone("screen_action"),
   },
   {
     ...P, name: "set_volume", write: true,
-    description: "Change the media volume (music, videos, Optimus's voice): up, down, mute, unmute, max, or a percent 0 to 100.",
-    examples: ["volume up", "turn it down", "louder", "mute", "set the volume to 40 percent", "max volume", "volume down on the tablet"],
-    params: { level: z.string().describe("up, down, mute, unmute, max, or a number 0-100 (percent)") },
-    run: viaPhone("set_volume"),
+    description: "Change the media volume (music, videos, Optimus's voice): up, down, mute, unmute, max, a level 0 to 10 (\"volume four\" = 4), or a percent (\"40 percent\").",
+    examples: ["volume up", "turn it down", "louder", "mute", "set the volume to 40 percent", "volume four", "max volume", "volume down on the tablet"],
+    params: { level: z.string().describe("up, down, mute, unmute, max, a level 0-10 as he said it (\"4\"), or a percent (\"40 percent\")") },
+    run: (args, ctx) => viaPhone("set_volume")({ ...args, level: volumeLevel(args.level) }, ctx),
   },
   {
     ...P, name: "read_messages",
@@ -482,12 +482,30 @@ const MEDIA_APP = /\b(symfonium|symphonium|symfonia|symphonia|symphonium|simfoni
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Volume commands: "volume up", "louder", "mute", "volume 40 percent", "max volume". */
+const NUM_WORDS = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, "a hundred": 100, "one hundred": 100 };
+
+/** A volume level as he says it -> what the device understands: "four" / "4" / "4 out of 10" -> "40" (0 to 10 is a
+ *  10-step scale, like Alexa); "40", "40 percent", "4 percent" -> percent; words (up, mute ...) unchanged. Exported for tests. */
+export function volumeLevel(level) {
+  let l = String(level ?? "").trim().toLowerCase().replace(/^(to|at|level)\s+/, "");
+  for (const [w, n] of Object.entries(NUM_WORDS).sort((a, b) => b[0].length - a[0].length)) l = l.replace(new RegExp(`\\b${w}\\b`, "g"), String(n));
+  const m = l.match(/^(\d{1,3})\s*(%|percent|out of 10|of 10|\/\s*10)?$/);
+  if (!m) return String(level ?? "").trim();
+  const n = Number(m[1]);
+  const pct = m[2] === "%" || m[2] === "percent" ? n : (m[2] || n <= 10 ? n * 10 : n);
+  return String(Math.min(100, pct));
+}
+
+/** Volume commands: "volume up", "louder", "mute", "volume 40 percent", "volume four", "max volume". */
 function quickVolume(raw) {
   const v = raw.replace(/[?.!,]+/g, " ").replace(/^\s*(hey )?(optimus\s+)?(please |can you |could you |would you )?/, "")
     .replace(/\b(please|the|a bit|a little|some|more)\b/g, " ").replace(/\s+/g, " ").trim();
-  const n = v.match(/^(?:set |turn |put )?volume (?:to |at )?(\d{1,3})(?: ?%| percent)?$/);
-  if (n) { const p = Math.min(100, Number(n[1])); return { tool: "set_volume", args: { level: String(p) }, say: `Volume ${p} percent.` }; }
+  const n = v.match(/^(?:set |turn |put |change )?(?:volume|sound) (?:to |at |level )?((?:\d{1,3}|[a-z]+(?: hundred)?)(?: ?%| percent| out of 10| of 10)?)$/);
+  if (n) {
+    const p = volumeLevel(n[1]);
+    if (/^\d+$/.test(p)) return { tool: "set_volume", args: { level: p }, say: `Volume ${p} percent.` };
+  }
   const lv = (level, say) => ({ tool: "set_volume", args: { level }, say });
   if (/^(volume up|louder|turn (it |music |volume |sound )?up|raise volume|increase volume|turn up (volume|music|sound))$/.test(v)) return lv("up", "Louder.");
   if (/^(volume down|quieter|softer|turn (it |music |volume |sound )?down|lower volume|decrease volume|reduce volume|turn down (volume|music|sound))$/.test(v)) return lv("down", "Quieter.");
@@ -571,8 +589,12 @@ function quickCore(text) {
   if (/^(close|exit|quit|leave|get out of|minimi[sz]e) (app|it)$|^(go |take me |back |return )?(to )?home( screen| page)?$|^close$/.test(t)) return { tool: "screen_action", args: { action: "home" }, say: "Closed." };
   if (/^(go )?back$/.test(t)) return { tool: "screen_action", args: { action: "back" }, say: "Done." };
   if (/^(show )?recent( apps)?$/.test(t)) return { tool: "screen_action", args: { action: "recents" }, say: "Done." };
-  if (/^lock( phone| screen)?$/.test(t)) return { tool: "screen_action", args: { action: "lock" }, say: "Locked." };
+  // Screen on / off: matched before "on" is dropped (t has no "on" left, so "screen on" would read as "screen").
+  const sc = raw.replace(FILLER, " ").replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
+  if (/^lock( phone| screen| it)?$|^(turn |switch )?(screen|display) off$|^turn off (screen|display)$/.test(sc)) return { tool: "screen_action", args: { action: "lock" }, say: "Screen off." };
+  if (/^(turn |switch )?(screen|display) on$|^turn on (screen|display)$|^wake( up)?( screen| it)?$/.test(sc)) return { tool: "screen_action", args: { action: "wake" }, say: "Woke the screen." };
   if (/^(pause|stop)( music| song| video| audiobook| it| playing| playback)?$/.test(t)) return media(t.startsWith("stop") ? "stop" : "pause", "Paused.");
+  if (/^turn (music|song|video|audiobook|it) off$|^turn off (music|song|video|audiobook)$|^(music|song|video|audiobook) off$/.test(t)) return media("pause", "Paused.");
   if (/^(resume|continue|unpause)( music| song| video| audiobook| it| playing)?$|^play$|^play (music|it|again|song|audiobook|video)$/.test(t)) return media("play", "Playing.");
   if (/^(next|skip)( song| track| one| it| video| chapter)?$|^skip (this|song|track)$/.test(t)) return media("next", "Next.");
   if (/^(previous|go back a|last|back a)( song| track| one| video| chapter)?$|^previous$/.test(t)) return media("previous", "Previous.");

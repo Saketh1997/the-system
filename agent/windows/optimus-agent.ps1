@@ -17,7 +17,7 @@ param([string]$Pair, [string]$Server, [string]$Name, [switch]$Install, [switch]$
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$Version = '1.0'
+$Version = '1.1'
 $Dir = Join-Path $env:APPDATA 'OptimusAgent'
 $CfgFile = Join-Path $Dir 'config.json'
 $LogFile = Join-Path $Dir 'agent.log'
@@ -272,6 +272,20 @@ while ($true) {
       $text = [Text.Encoding]::UTF8.GetString($ms.ToArray()); $ms.SetLength(0)
       $m = $text | ConvertFrom-Json
       if ($m.type -eq 'welcome') { $backoff = 5; continue }
+      if ($m.type -eq 'update') {
+        # A newer agent from the hub: check it, write it over this script, start it, and stop this one.
+        $bytes = [Convert]::FromBase64String([string]$m.file)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+        if ($hash -ne [string]$m.sha256) { Log "Update $($m.version) ignored: checksum does not match."; continue }
+        [IO.File]::WriteAllBytes($PSCommandPath, $bytes)
+        Log "Updated to $($m.version); restarting."
+        try { $ws.Dispose() } catch {}
+        $mutex.ReleaseMutex(); $mutex.Dispose()
+        if (Test-Path $StartupLink) { Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$StartupLink`"" }
+        else { Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" }
+        exit 0
+      }
       if ($m.type -eq 'run') {
         $r = Invoke-Tool ([string]$m.tool) $m.args
         Log "$($m.tool) -> $($r.ok) $($r.text)"
