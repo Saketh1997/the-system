@@ -53,6 +53,15 @@ object Updater {
         }
     }
 
+    /** The app came to the front: if an update waited for "Allow from this source" and it is now allowed, go on. */
+    fun resumed(ctx: Context) {
+        val sp = ctx.getSharedPreferences("updater", Context.MODE_PRIVATE)
+        if (sp.getBoolean("waiting", false) && ctx.packageManager.canRequestPackageInstalls()) {
+            sp.edit().putBoolean("waiting", false).apply()
+            check(ctx, force = true)
+        }
+    }
+
     private fun run(ctx: Context) {
         val prefs = Repo.get(ctx).prefs
         if (prefs.server.isBlank()) return
@@ -68,6 +77,8 @@ object Updater {
         val name = latest.optString("versionName", code.toString())
 
         if (!ctx.packageManager.canRequestPackageInstalls()) {
+            // Remembered, so coming back to the app after allowing it continues the update (resumed()).
+            ctx.getSharedPreferences("updater", Context.MODE_PRIVATE).edit().putBoolean("waiting", true).apply()
             note(ctx, "Allow The System to install its updates", "Version $name is ready. Tap, then turn on \"Allow from this source\".",
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
             return

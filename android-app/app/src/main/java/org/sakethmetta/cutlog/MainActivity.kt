@@ -205,6 +205,7 @@ class MainActivity : ComponentActivity() {
         runCatching { SyncWorker.kick(this) }
         if (vm.prefs.wakeWord && OptimusLive.state == "off" && hasMic()) OptimusService.send(this, OptimusService.ACTION_WAKE_ON)
         if (vm.prefs.fleet && FleetLive.state == "off") FleetService.sync(this)
+        Updater.resumed(this)
     }
 
     private fun applySeeThrough() {
