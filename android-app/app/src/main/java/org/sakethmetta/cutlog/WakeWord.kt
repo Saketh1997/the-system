@@ -46,6 +46,29 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
 
     val listening get() = running
 
+    // After "Optimus" the recording goes on and is handed to the speech recognizer (Android 13+), so a command said
+    // right after the wake word is not lost while the recognizer starts. Set by the service before start().
+    @Volatile var captureAfterWake = false
+    @Volatile private var capturingNow = false
+    @Volatile private var sink: java.io.OutputStream? = null
+    private val held = ArrayDeque<ByteArray>() // recording thread only: audio from the wake until attach()
+    /** True while recording for the recognizer (after a wake, before stop()). */
+    val capturing get() = capturingNow
+    /** The recognizer's end of the pipe is ready: audio held since the wake is written first, then live audio. */
+    fun attach(out: java.io.OutputStream) { sink = out }
+
+    /** 16-bit PCM of one chunk to the recognizer, or held until it attaches (up to 15 s). */
+    private fun feed(x: FloatArray) {
+        val b = ByteArray(x.size * 2)
+        for (i in x.indices) { val s = (x[i] * 32767f).toInt(); b[2 * i] = s.toByte(); b[2 * i + 1] = (s shr 8).toByte() }
+        val out = sink
+        if (out == null) { held.addLast(b); if (held.size > 150) held.removeFirst(); return }
+        try {
+            while (held.isNotEmpty()) out.write(held.removeFirst())
+            out.write(b); out.flush()
+        } catch (_: java.io.IOException) { capturingNow = false; running = false } // the recognizer is done with it
+    }
+
     private fun spotter(l: Level): KeywordSpotter {
         spotter?.let { if (level == l) return it; it.release() }
         val cfg = KeywordSpotterConfig().apply {
@@ -75,6 +98,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
         if (running) return
         wanted = true
         running = true
+        capturingNow = false; sink = null
         thread = Thread {
             var rec: AudioRecord? = null
             var restart = false
@@ -83,11 +107,15 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                 // removes the phone's own sound) for that source. And listen one level more sensitively.
                 val am = ctx.getSystemService(android.media.AudioManager::class.java)
                 val music = am.isMusicActive
+                // Voice-call recording only when the music comes out of the phone's own speaker (that is the echo to
+                // cancel). With Bluetooth headphones a voice-call recording makes the phone switch them to call mode
+                // (2026-12-06, XM5): call-quality music, play/pause as call buttons, the narrowband headset mic.
+                val echo = music && !headphonesOut(am)
                 val level = if (music) Level.entries.getOrElse(l.ordinal + 1) { l } else l
-                musicMode = music
+                musicMode = echo
                 val kws = synchronized(this) { spotter(level) }
                 val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                rec = AudioRecord(if (music) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                rec = AudioRecord(if (echo) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE / 5 * 2))
                 if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("microphone busy")
                 // Energy gate: the keyword model only runs while there is sound. A 100 ms loudness check costs almost
@@ -123,6 +151,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                     val rms = kotlin.math.sqrt(sum / n)
                     env = maxOf(rms, env * 0.97f)
                     micLevel = rms
+                    if (capturingNow) { feed(lift(f)); continue }
                     // Background level: follows quiet quickly, loud slowly (so speech doesn't raise it).
                     floor = if (floor == 0f) rms else if (rms < floor) floor * 0.8f + rms * 0.2f else floor * 0.998f + rms * 0.002f
                     total++
@@ -146,7 +175,11 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                             kws.decode(s)
                             if (kws.getResult(s).keyword.isNotBlank()) {
                                 kws.reset(s)
-                                if (running) { running = false; lastWake = System.currentTimeMillis(); main.post(onWake) }
+                                if (running) {
+                                    lastWake = System.currentTimeMillis()
+                                    if (captureAfterWake) { held.clear(); capturingNow = true } else running = false
+                                    main.post(onWake)
+                                }
                             }
                         }
                         if (--hot <= 0) { s.release(); stream = null }
@@ -154,7 +187,7 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
                     gateOpen = stream != null
                     if (total % 600 == 0L) duty = ran.toFloat() / total // every minute
                     // Music started or stopped: reopen the mic with the matching source and level.
-                    if (total % 20 == 0L && am.isMusicActive != music) { restart = true; break }
+                    if (total % 20 == 0L && (am.isMusicActive != music || (am.isMusicActive && !headphonesOut(am)) != echo)) { restart = true; break }
                 }
                 stream?.release()
                 aec?.release()
@@ -176,6 +209,8 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     fun stop() {
         wanted = false
         running = false
+        // Close the pipe first: a write blocked on a full pipe would otherwise hold the thread.
+        runCatching { sink?.close() }; sink = null; capturingNow = false
         thread?.let { if (it !== Thread.currentThread()) runCatching { it.join(1500) } }
         thread = null
     }
@@ -186,6 +221,12 @@ class WakeWord(private val ctx: Context, private val onWake: () -> Unit) {
     }
 
     companion object {
+        /** Sound goes to headphones or a Bluetooth/USB/wired output, not the phone's speaker. */
+        fun headphonesOut(am: android.media.AudioManager): Boolean = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type in setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_USB_HEADSET)
+        }
         const val RATE = 16000
         private const val RETRIES = 6
         private const val RETRY_MS = 500L

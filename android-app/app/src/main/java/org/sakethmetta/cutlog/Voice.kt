@@ -2,7 +2,10 @@ package org.sakethmetta.cutlog
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
@@ -22,6 +25,11 @@ import android.speech.SpeechRecognizer
  *
  * Conversation mode (start(..., turn = true)) ends your turn instead of waiting for a tap: [turnPauseMs] after you
  * stop talking, or at once when the last word is "send". onDone then gets reason "turn".
+ *
+ * Conversation mode also has its own silence clock, [silenceMs] (5 s), that doesn't depend on the recognizer: when
+ * no new words come in for that long the turn ends ("turn"), or, if nothing was said at all, listening ends
+ * ("quiet"). The recognizer's own end-of-speech is unreliable: with the wake word's recording piped in (Android 13+)
+ * it never ends a stretch on silence, so without this clock only "over" ended the turn.
  */
 class Voice(
     private val ctx: Context,
@@ -46,20 +54,49 @@ class Voice(
     var turnLang: String? = null
     private fun language() = turnLang ?: lang()
     private val endTurn = Runnable { if (active && kept.isNotBlank()) finish("turn") }
+    /** Conversation mode: this long with no new words ends the turn (or listening, if nothing was said). */
+    var silenceMs = 5000L
+    private val silence = Runnable {
+        if (!active) return@Runnable
+        if (kept.isNotBlank() || partial.isNotBlank()) finish("turn") else finish("quiet")
+    }
+    /** New words were heard: restart the silence clock. */
+    private fun heard() {
+        if (!turn) return
+        main.removeCallbacks(silence); main.postDelayed(silence, silenceMs)
+    }
     private val sendWord = Regex("""[\s,.]*\b(send|send it)[.!]?\s*$""", RegexOption.IGNORE_CASE)
+    /** "… over": send at once, and the conversation ends after the reply (onDone reason "over"). Setting in Prefs. */
+    var overWord = false
+    private val overEnd = Regex("""[\s,.]*\bover[.!]?\s*$""", RegexOption.IGNORE_CASE)
+    // Audio from the wake word's recording for the first stretch (Android 13+), and whether this stretch uses it.
+    private var pendingAudio: ParcelFileDescriptor? = null
+    private var openAudio: ParcelFileDescriptor? = null
+    private var stretchPiped = false
+    /** Called when the piped stretch is over, so the wake word stops recording. */
+    var onPipeDone: () -> Unit = {}
+    private fun pipeDone() {
+        if (!stretchPiped && openAudio == null && pendingAudio == null) return
+        stretchPiped = false
+        runCatching { openAudio?.close() }; openAudio = null
+        runCatching { pendingAudio?.close() }; pendingAudio = null
+        onPipeDone()
+    }
 
     val listening get() = active
 
     fun available() = SpeechRecognizer.isRecognitionAvailable(ctx)
 
     /** Starts listening; [existing] (what is already typed) is kept in front of the dictated text. */
-    fun start(existing: String, turn: Boolean = false) {
-        if (active) return
+    fun start(existing: String, turn: Boolean = false, audio: ParcelFileDescriptor? = null) {
+        if (active) { runCatching { audio?.close() }; return }
+        pendingAudio = audio
         this.turn = turn
         prefix = existing.trim().let { if (it.isEmpty()) "" else "$it " }
         kept = StringBuilder(); partial = ""; quiet = 0
         active = true
         onListening(true)
+        heard() // the clock also runs before the first word: 5 s of nothing ends listening
         listen()
     }
 
@@ -69,9 +106,10 @@ class Voice(
     /** Stops without calling onDone (conversation mode ending). */
     fun cancel() {
         if (!active) return
-        main.removeCallbacks(endTurn)
+        main.removeCallbacks(endTurn); main.removeCallbacks(silence)
         active = false; partial = ""
         rec?.cancel()
+        pipeDone()
         onListening(false)
     }
 
@@ -84,10 +122,11 @@ class Voice(
 
     private fun finish(reason: String) {
         if (!active) return
-        main.removeCallbacks(endTurn)
+        main.removeCallbacks(endTurn); main.removeCallbacks(silence)
         if (partial.isNotBlank()) { kept.append(' ').append(partial); partial = "" }
         active = false
         rec?.cancel()
+        pipeDone()
         onListening(false)
         onDone(text(), reason)
     }
@@ -112,16 +151,25 @@ class Voice(
             i.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
                 .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, arrayListOf(turnLang!!, other))
         }
+        val a = pendingAudio; pendingAudio = null
+        if (a != null && Build.VERSION.SDK_INT >= 33 && !pipeFailed) {
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, a)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
+            openAudio = a; stretchPiped = true
+        } else if (a != null) { runCatching { a.close() }; onPipeDone() }
         try { r.startListening(i) } catch (e: Exception) { finish("Voice failed: ${e.message}") }
     }
 
     private fun keep(results: Bundle?) {
         val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
         partial = ""
-        if (t.isNotEmpty()) { kept.append(' ').append(t); quiet = 0 } else quiet++
+        if (t.isNotEmpty()) { kept.append(' ').append(t); quiet = 0; heard() } else quiet++
         onText(text())
         if (turn && t.isNotEmpty()) {
             val all = kept.toString()
+            if (overWord && overEnd.containsMatchIn(all)) { kept = StringBuilder(all.replace(overEnd, "")); finish("over"); return }
             if (sendWord.containsMatchIn(all)) { kept = StringBuilder(all.replace(sendWord, "")); finish("turn"); return }
             // Wait a moment for more speech before ending the turn; any new speech cancels this.
             main.removeCallbacks(endTurn); main.postDelayed(endTurn, turnPauseMs)
@@ -148,17 +196,33 @@ class Voice(
 
         override fun onPartialResults(partialResults: Bundle?) {
             val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-            if (t.isNotEmpty() && active) { partial = t; main.removeCallbacks(endTurn); onText(text()) }
+            if (t.isNotEmpty() && active) {
+                // "… over" ends the turn as soon as it is heard, without waiting for the final result.
+                if (turn && overWord && overEnd.containsMatchIn(t)) { partial = t.replace(overEnd, ""); finish("over"); return }
+                // Only changed text counts as new words: some recognizers repeat the same partial during silence.
+                if (t != partial) heard()
+                partial = t; main.removeCallbacks(endTurn); onText(text())
+            }
         }
 
         override fun onResults(results: Bundle?) {
             if (!active) return
+            if (stretchPiped) pipeDone() // the next stretches use the mic as before
             keep(results)
             again()
         }
 
         override fun onError(error: Int) {
             if (!active) return
+            val piped = stretchPiped
+            if (piped) pipeDone()
+            // The recognizer won't take our audio: use its own mic from now on (this and later conversations).
+            if (piped && error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                pipeFailed = true
+                rec?.destroy(); rec = null
+                main.postDelayed({ listen() }, 300)
+                return
+            }
             when (error) {
                 // Silence or nothing understood: keep any live text and listen again.
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
@@ -180,5 +244,10 @@ class Voice(
                 else -> finish("Voice stopped (error $error)")
             }
         }
+    }
+
+    companion object {
+        /** The recognizer refused audio from the wake word's recording once: don't hand it over again (until restart). */
+        @Volatile var pipeFailed = false
     }
 }

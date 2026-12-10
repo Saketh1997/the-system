@@ -17,7 +17,7 @@ param([string]$Pair, [string]$Server, [string]$Name, [switch]$Install, [switch]$
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$Version = '1.1'
+$Version = '1.2'
 $Dir = Join-Path $env:APPDATA 'OptimusAgent'
 $CfgFile = Join-Path $Dir 'config.json'
 $LogFile = Join-Path $Dir 'agent.log'
@@ -122,6 +122,13 @@ function MediaSession {
   } catch { return $null }
 }
 function AwaitBool($op) { Await $op ([bool]) }
+function AllSessions {
+  try {
+    $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    return @($mgr.GetSessions())
+  } catch { return @() }
+}
+function FindSession([string]$pattern) { AllSessions | Where-Object { $_.SourceAppUserModelId -match $pattern } | Select-Object -First 1 }
 
 $script:Voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
 $script:Ring = $null; $script:RingUntil = [DateTime]::MinValue; $script:RingVol = $null
@@ -129,7 +136,52 @@ $script:Ring = $null; $script:RingUntil = [DateTime]::MinValue; $script:RingVol 
 # ---------------------------------------------------------------- actions
 $Tools = @('media_control', 'set_volume', 'open_url', 'screen_action', 'ring', 'speak', 'device_state')
 
-function Act-Media([string]$action) {
+# Music on this PC is Psysonic (Navidrome client). The server names the phone's music app (Symfonium); here any
+# music app means Psysonic (2026-12-09: "play music on my computer" resumed a Chrome video instead).
+$MusicApps = '^(symfonium|symphonium|psysonic|music|navidrome|subsonic)$'
+$PsysonicId = 'dev.psysonic.player'
+
+function Act-Music([string]$action) {
+  $s = FindSession 'psysonic'
+  if (-not $s) {
+    if ($action -ne 'play') { return @{ ok = $false; text = 'Psysonic is not open on this computer.' } }
+    try { Start-Process "shell:AppsFolder\$PsysonicId" } catch {
+      $exe = Join-Path $env:LOCALAPPDATA 'Programs\Psysonic\psysonic.exe'
+      if (-not (Test-Path $exe)) { return @{ ok = $false; text = 'Psysonic is not installed on this computer.' } }
+      Start-Process $exe
+    }
+    for ($i = 0; $i -lt 30 -and -not $s; $i++) { Start-Sleep -Milliseconds 500; $s = FindSession 'psysonic' }
+    if (-not $s) { return @{ ok = $true; text = 'Opened Psysonic. Press play there: it is not ready for remote play yet.' } }
+  }
+  if ($action -eq 'play') {
+    # Like a phone: starting music pauses whatever else plays (a video in Chrome).
+    foreach ($o in AllSessions) {
+      if ($o.SourceAppUserModelId -notmatch 'psysonic' -and $o.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing') { [void](AwaitBool $o.TryPauseAsync()) }
+    }
+    if ($s.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing') { return @{ ok = $true; text = 'Psysonic is already playing.' } }
+  }
+  $ok = switch ($action) {
+    'play' { AwaitBool $s.TryPlayAsync() } 'pause' { AwaitBool $s.TryPauseAsync() } 'stop' { AwaitBool $s.TryStopAsync() }
+    'next' { AwaitBool $s.TrySkipNextAsync() } 'previous' { AwaitBool $s.TrySkipPreviousAsync() } default { $false }
+  }
+  if ($ok) { return @{ ok = $true; text = "Sent $action to Psysonic." } }
+  if ($action -eq 'pause' -and $s.GetPlaybackInfo().PlaybackStatus.ToString() -ne 'Playing') { return @{ ok = $true; text = 'Psysonic is already paused.' } }
+  @{ ok = $false; text = "Psysonic did not take $action (nothing queued?)." }
+}
+
+function Act-Media([string]$action, [string]$app = '') {
+  $app = $app.Trim().ToLower()
+  if ($app -match $MusicApps) { return Act-Music $action }
+  if ($app) {
+    # Another named app: only its own session, never whatever happens to be current.
+    $s = FindSession ([regex]::Escape(($app -replace '\s', '')))
+    if (-not $s) { return @{ ok = $false; text = "$app is not on this computer (or not playing anything)." } }
+    $ok = switch ($action) {
+      'play' { AwaitBool $s.TryPlayAsync() } 'pause' { AwaitBool $s.TryPauseAsync() } 'stop' { AwaitBool $s.TryStopAsync() }
+      'next' { AwaitBool $s.TrySkipNextAsync() } 'previous' { AwaitBool $s.TrySkipPreviousAsync() } default { $false }
+    }
+    return @{ ok = [bool]$ok; text = $(if ($ok) { "Sent $action to $app." } else { "$app did not take $action." }) }
+  }
   $s = MediaSession
   if ($s) {
     $ok = switch ($action) {
@@ -220,7 +272,7 @@ function Get-State {
 function Invoke-Tool([string]$tool, $a) {
   try {
     switch ($tool) {
-      'media_control' { return Act-Media ([string]$a.action) }
+      'media_control' { return Act-Media ([string]$a.action) ([string]$a.app) }
       'set_volume' { return Act-Volume ([string]$a.level) }
       'open_url' { return Act-OpenUrl ([string]$a.url) }
       'screen_action' { return Act-Screen ([string]$a.action) }

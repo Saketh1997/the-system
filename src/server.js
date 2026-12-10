@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import * as store from "./db.js";
 import * as xp from "./xp.js";
 import { ask, today, shiftDate } from "./optimus.js";
+import { getSpeech } from "./voice.js";
 import { PhoneTurn, loadPhoneTools } from "./phone.js";
 import * as fleet from "./fleet.js";
 import * as routinesMod from "./routines.js";
@@ -176,16 +177,18 @@ app.post(["/api/optimus", "/api/coach"], withDing(async (req, res) => {
   if (text.length > 4000) return void res.status(400).json({ error: "Message is over 4,000 characters." });
   const date = req.body?.date || today();
   const voice = req.body?.voice === true;
+  const audio = req.body?.audio === true;
+  const audioParts = audio && req.body?.audioParts === true; // app 3.15+: the reply as pieces, played back to back
   if (req.body?.phone && typeof req.body.phone === "object") {
     // A turn from the phone app: phone tools are offered, and their actions go back to the app (src/phone.js).
     const p = req.body.phone;
     const turn = new PhoneTurn({ tools: Array.isArray(p.tools) ? p.tools.map(String) : undefined, calendar: String(p.calendar || ""), device: String(p.device || "") });
     turn.before = xp.snapshot();
-    ask(text, date, { voice, phone: turn }).then((r) => turn.emit({ done: r }), (e) => turn.emit({ error: e }));
+    ask(text, date, { voice, audio, audioParts, phone: turn }).then((r) => turn.emit({ done: r }), (e) => turn.emit({ error: e }));
     return void sendPhoneEvent(res, turn, await turn.next());
   }
   try {
-    return await ask(text, date, { voice });
+    return await ask(text, date, { voice, audio, audioParts });
   } catch (e) {
     res.status(502).json({ error: e.message, logs: e.logs || [] });
   }
@@ -196,6 +199,17 @@ function sendPhoneEvent(res, turn, ev) {
   if (ev.error) return res.status(502).json({ error: ev.error.message, logs: ev.error.logs || [] });
   res.json({ ...ev.done, ding: xp.ding(turn.before) });
 }
+
+// The robot voice for one reply (src/voice.js): waits for the conversion, then sends Ogg/Opus. One fetch per clip.
+app.get("/api/optimus/audio/:id", async (req, res) => {
+  try {
+    const buf = await getSpeech(req.params.id);
+    if (!buf) return void res.status(404).json({ error: "No such clip (expired or already played)." });
+    res.set({ "content-type": "audio/ogg", "cache-control": "no-store" }).send(buf);
+  } catch (e) {
+    res.status(502).json({ error: `Robot voice failed: ${e.message}` });
+  }
+});
 
 // The app's answer to a pending phone action: { id, ok, text }. Answers with the next action or the reply.
 app.post("/api/optimus/phone", wrap(async (req, res) => {

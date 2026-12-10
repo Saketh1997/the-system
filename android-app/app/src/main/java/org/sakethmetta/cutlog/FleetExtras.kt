@@ -104,7 +104,7 @@ object Announcer {
         if (tts == null) tts = TextToSpeech(ctx.applicationContext) { status ->
             synchronized(this) {
                 ready = status == TextToSpeech.SUCCESS
-                if (ready) { tts?.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()); waiting.forEach { speakNow(it) } }
+                if (ready) { tts?.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioRoute.VOICE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()); waiting.forEach { speakNow(it) } }
                 waiting.clear()
             }
         }

@@ -63,6 +63,8 @@ spec:
             # Optimus: local model first, Claude as the fallback (OPTIMUS_BACKEND=claude to skip the local model).
             - { name: OLLAMA_URL, value: "http://10.42.1.1:11434" }   # ollama-bridge on machinegun's cni0 address
             - { name: OPTIMUS_MODEL, value: qwen3.5-4b-32k }
+            # Robot voice (RVC on machinegun's GPU, ~/LLM_Projects/optimus-voice, user service optimus-voice), same bridge.
+            - { name: VOICE_URL, value: "http://10.42.1.1:8790" }
             # Qwen 3.5 reasons before answering (2026-12-03 trial). Kept under the phone's 180 s read timeout.
             - { name: OPTIMUS_THINK, value: "1" }
             - { name: OPTIMUS_TIMEOUT_MS, value: "170000" }
@@ -136,12 +138,13 @@ spec:
             - -e
             - |
               const net = require("net");
-              net.createServer((c) => {
-                const u = net.connect(11434, "127.0.0.1");
+              // 11434 Ollama, 8790 the Optimus robot voice (both listen on 127.0.0.1 on the host).
+              for (const port of [11434, 8790]) net.createServer((c) => {
+                const u = net.connect(port, "127.0.0.1");
                 c.pipe(u).pipe(c);
                 c.on("error", () => u.destroy());
                 u.on("error", () => c.destroy());
-              }).listen(11434, "10.42.1.1", () => console.log("ollama-bridge 10.42.1.1:11434 -> 127.0.0.1:11434"));
+              }).listen(port, "10.42.1.1", () => console.log(`ollama-bridge 10.42.1.1:${port} -> 127.0.0.1:${port}`));
           readinessProbe:
             tcpSocket: { host: 10.42.1.1, port: 11434 }
             periodSeconds: 20

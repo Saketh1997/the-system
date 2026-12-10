@@ -9,6 +9,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** The server answered with an error (4xx/5xx). Network failures stay IOExceptions, which the outbox retries. */
@@ -20,6 +21,17 @@ class Api(private val prefs: Prefs) {
         .readTimeout(180, TimeUnit.SECONDS) // an Optimus turn can take a minute or two
         .build()
     private val json = "application/json".toMediaType()
+    // Robot voice clips are ready in a few seconds; don't wait the full Optimus timeout for one.
+    private val audioHttp by lazy { http.newBuilder().readTimeout(30, TimeUnit.SECONDS).build() }
+
+    /** Downloads [path] (behind the app token) into [file]. Used for the robot voice clips. */
+    suspend fun download(path: String, file: File): Unit = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(prefs.server + path).header("Authorization", "Bearer ${prefs.token}").build()
+        audioHttp.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw ApiException(r.code, "Robot voice: server error ${r.code}")
+            file.outputStream().use { out -> r.body.byteStream().copyTo(out) }
+        }
+    }
 
     /** Returns JSONObject, JSONArray or null. */
     suspend fun call(method: String, path: String, body: JSONObject? = null): Any? = withContext(Dispatchers.IO) {

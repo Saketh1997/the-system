@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -127,6 +128,11 @@ private fun NaturalVoiceSettings(vm: AppVM, onTest: () -> Unit) {
     val progress = VoiceModel.progress
     Text("CONVERSATION VOICE", style = label, color = Sys.dim)
     Spacer(Modifier.height(6.dp))
+    var robot by remember { mutableStateOf(p.robotVoice) }
+    SysToggle("Robot voice (from the server)", "Optimus's own voice, made on machinegun. Off or offline = the voice below", robot) { robot = it; p.robotVoice = it }
+    Spacer(Modifier.height(6.dp))
+    OptimusVolume(onTest)
+    Spacer(Modifier.height(6.dp))
     if (!installed) {
         Text("Natural voice (Supertonic 3) runs on the phone, offline. One download of 129 MB; it uses about 145 MB of storage. Until then the phone's own voice is used.",
             color = Sys.dim, fontSize = 12.sp)
@@ -165,6 +171,7 @@ private fun OptimusVoiceSettings(vm: AppVM) {
     var level by remember { mutableStateOf(p.wakeLevel) }
     var mic by remember { mutableStateOf(p.headsetMic) }
     var wakeHs by remember { mutableStateOf(p.headsetWake) }
+    var over by remember { mutableStateOf(p.overWord) }
     val restart = { if (org.sakethmetta.cutlog.OptimusLive.state == "wake") org.sakethmetta.cutlog.OptimusService.send(ctx, org.sakethmetta.cutlog.OptimusService.ACTION_WAKE_RESTART) }
     Spacer(Modifier.height(4.dp))
     Text("OPTIMUS WAKE WORD", style = label, color = Sys.dim)
@@ -176,7 +183,19 @@ private fun OptimusVoiceSettings(vm: AppVM) {
         color = Sys.dim, fontSize = 11.sp)
     WakeMeter()
     Spacer(Modifier.height(6.dp))
-    SysToggle("Bluetooth headset mic", "In a conversation, hear you through a connected headset. The headset switches to call mode until it ends (mono sound, music pauses).", mic) { mic = it; p.headsetMic = it }
+    // Android 12+: "Nearby devices" lets Optimus use Bluetooth voice recognition instead of call mode, so the
+    // headset's assistant gesture keeps working during and after a conversation.
+    var btTick by remember { mutableStateOf(0) }
+    val btAsk = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { btTick++ }
+    val btOk = remember(btTick) { android.os.Build.VERSION.SDK_INT < 31 ||
+        ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+    SysToggle("Bluetooth headset mic", "In a conversation, hear you through a connected headset (call-quality sound, music pauses until it ends).", mic) {
+        mic = it; p.headsetMic = it
+        if (it && !btOk) btAsk.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    if (mic && !btOk) SysToggle("Headset button during conversations", "Off: the headset goes into call mode and its assistant button stops working. Tap to allow Nearby devices.", false) {
+        btAsk.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+    }
     Spacer(Modifier.height(6.dp))
     Text("WAKE WORD BATTERY", style = label, color = Sys.dim)
     var night by remember { mutableStateOf(p.wakeNight) }
@@ -199,6 +218,7 @@ private fun OptimusVoiceSettings(vm: AppVM) {
     }
     SysToggle("Pause on low battery", "Under 20% or with Battery Saver on (not while charging)", low) { low = it; p.wakeLowBattery = it; restart() }
     SysToggle("Only while charging", "Listen for \"Optimus\" only when plugged in; the talk button always works", charging) { charging = it; p.wakeOnlyCharging = it; restart() }
+    SysToggle("Say \"over\" to send", "End a sentence with \"over\": it is sent at once, and Optimus stops listening after the reply", over) { over = it; p.overWord = it }
     if (mic) SysToggle("Wake word through the headset", "Hears \"Optimus\" from the headset too, but keeps it in call mode all the time: music stays at call quality and the headset battery drains faster.", wakeHs) { wakeHs = it; p.headsetWake = it; restart() }
 }
 
@@ -403,4 +423,29 @@ private fun WakeMeter() {
     Text(if (heard.isNotEmpty() && !on) "Heard \"Optimus\"!" else if (!on) "Mic meter: turn the wake word on to see how loud you reach the phone."
         else "Mic ${"%.0f".format(db)} dB  ·  ${if (open) "model listening" else "quiet, model asleep"}$heard",
         color = if (heard.isNotEmpty()) Sys.cyan else Sys.dim, fontSize = 11.sp)
+}
+
+/** Optimus's voice volume: the accessibility volume, apart from music. Changing it needs the app's accessibility
+ *  service on (Android's rule); without it Android plays his voice on the media volume and this row says so. */
+@Composable
+private fun OptimusVolume(onTest: () -> Unit) {
+    val ctx = LocalContext.current
+    val am = remember { ctx.getSystemService(android.media.AudioManager::class.java) }
+    val stream = android.media.AudioManager.STREAM_ACCESSIBILITY
+    val max = remember { am.getStreamMaxVolume(stream) }
+    var vol by remember { mutableIntStateOf(am.getStreamVolume(stream)) }
+    var note by remember { mutableStateOf<String?>(null) }
+    fun set(v: Int) {
+        runCatching { am.setStreamVolume(stream, v.coerceIn(0, max), 0) }
+        vol = am.getStreamVolume(stream)
+        note = if (vol != v.coerceIn(0, max)) "Turn on The System's accessibility service to set this; until then Optimus uses the media volume." else null
+        onTest()
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Optimus voice volume  $vol / $max", color = Sys.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        SysButton("−", primary = false) { set(vol - 1) }
+        Spacer(Modifier.width(6.dp))
+        SysButton("+", primary = false) { set(vol + 1) }
+    }
+    note?.let { Text(it, color = Sys.dim, fontSize = 12.sp) }
 }

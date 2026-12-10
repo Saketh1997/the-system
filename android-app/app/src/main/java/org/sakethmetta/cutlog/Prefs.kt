@@ -34,6 +34,14 @@ class Prefs(ctx: Context) {
         get() = web.getString("lang", "en-US") ?: "en-US"
         set(v) = web.edit().putString("lang", v).apply()
 
+    /** Optimus lowers the music while it listens: the volume to put back (-1 = none) and the level it set. */
+    var volSaved: Int
+        get() = app.getInt("vol_saved", -1)
+        set(v) = app.edit().putInt("vol_saved", v).apply()
+    var volLowered: Int
+        get() = app.getInt("vol_lowered", -1)
+        set(v) = app.edit().putInt("vol_lowered", v).apply()
+
     var autoSend: Boolean
         get() = app.getBoolean("auto_send", false)
         set(v) = app.edit().putBoolean("auto_send", v).apply()
@@ -60,6 +68,12 @@ class Prefs(ctx: Context) {
     var lastHealthSync: Long
         get() = app.getLong("last_health_sync", 0)
         set(v) = app.edit().putLong("last_health_sync", v).apply()
+
+    /** Conversation mode plays Optimus's robot voice, made on the server (RVC on machinegun's GPU). Off, or when the
+     *  server can't make it, the natural or the phone voice speaks instead. */
+    var robotVoice: Boolean
+        get() = app.getBoolean("robot_voice", true)
+        set(v) = app.edit().putBoolean("robot_voice", v).apply()
 
     /** Conversation mode speaks with the natural voice (Supertonic 3, downloaded in Settings) instead of the phone's. */
     var naturalVoice: Boolean
@@ -93,6 +107,11 @@ class Prefs(ctx: Context) {
     var headsetMic: Boolean
         get() = app.getBoolean("headset_mic", true)
         set(v) = app.edit().putBoolean("headset_mic", v).apply()
+
+    /** Ending a sentence with "over" sends it at once and ends the conversation after the reply. */
+    var overWord: Boolean
+        get() = app.getBoolean("over_word", true)
+        set(v) = app.edit().putBoolean("over_word", v).apply()
 
     /** Also listen for the wake word through the headset (keeps the headset in call mode all the time). */
     var headsetWake: Boolean

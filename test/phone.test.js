@@ -72,3 +72,13 @@ test("asking for a task fetches it up front; finishing one does not", async () =
   assert.deepEqual(preCallsFor("I finished the laundry task"), []);
   assert.deepEqual(preCallsFor("teach me Japanese"), []);
 });
+
+test("play on <app> resumes that app instead of searching for the words", async () => {
+  const { quickCommand } = await import("../src/phone.js");
+  assert.deepEqual(quickCommand("play on symphonium").args, { action: "play", app: "symfonium" });
+  assert.equal(quickCommand("play on Symfonium").tool, "media_control");
+  assert.deepEqual(quickCommand("resume music on spotify").args, { action: "play", app: "spotify" });
+  assert.deepEqual(quickCommand("play in audiobooks").args, { action: "play", app: "audiobookshelf" });
+  // A real search still searches.
+  assert.deepEqual(quickCommand("play Coldplay on Symfonium").args, { query: "coldplay", app: "symfonium" });
+});

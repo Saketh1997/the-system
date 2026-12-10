@@ -1,0 +1,11 @@
+[Unit]
+Description=The System self-change runner: ships Optimus changes after Saketh's yes (docs/self-change.md)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -u %h/LLM_Projects/the-system/scripts/selfchange-runner.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

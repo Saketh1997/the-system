@@ -12,3 +12,9 @@ build/
 *.apk
 # app build offered for auto-update (android-app/build.sh)
 dist/
+
+# Transform sound: a franchise sound effect for personal use, bundled at build time, never pushed (public repo).
+android-app/app/src/main/assets/sounds/
+
+# python bytecode
+__pycache__/

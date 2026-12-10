@@ -2,6 +2,8 @@
 // Brain: Qwen3 4B on the home GPU (src/qwen.js) with tools picked per message from the toolbox (src/tools.js).
 // Fallback: Claude through the Claude Agent SDK, used only when the local model is down or fails before it wrote
 // anything (so nothing is logged twice). OPTIMUS_BACKEND=claude skips Qwen entirely.
+// "Optimus, transform" swaps the brain between Qwen and Claude at runtime (see transformTarget); the choice is kept
+// in the meta table, so it survives restarts and wins over OPTIMUS_BACKEND.
 import fs from "node:fs";
 import path from "node:path";
 import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
@@ -13,6 +15,7 @@ import { runQwen, extractJson, QWEN_MODEL } from "./qwen.js";
 // Shown under replies: which local model answered.
 const LOCAL_LABEL = `${/qwen3\.5/.test(QWEN_MODEL) ? "Qwen 3.5 4B" : "Qwen 4B"} (local)`;
 import { forVoice, stripLabel } from "./spoken.js";
+import { startSpeech, startSpeechParts } from "./voice.js";
 import { offerable, CLAUDE_HIDDEN, quickCommand } from "./phone.js";
 import * as fleet from "./fleet.js";
 import { matchRoutine } from "./routines.js";
@@ -23,7 +26,13 @@ const TZ = process.env.TZ || "America/New_York";
 const PLAN_FILE = process.env.PLAN_FILE || path.resolve("config/plan.md");
 const MODEL = process.env.CLAUDE_MODEL || undefined; // e.g. claude-sonnet-5-5; unset = Claude Code default
 const TIMEOUT_MS = Number(process.env.OPTIMUS_TIMEOUT_MS || 180000);
-const BACKEND = (process.env.OPTIMUS_BACKEND || (OLLAMA_URL ? "qwen" : "claude")).toLowerCase();
+const ENV_BACKEND = (process.env.OPTIMUS_BACKEND || (OLLAMA_URL ? "qwen" : "claude")).toLowerCase();
+const BACKEND_KEY = "optimus_backend";
+/** The brain for this turn: "qwen" or "claude". "Optimus, transform" sets it; without a local model it is always Claude. */
+export function backend() {
+  const b = store.getMeta(BACKEND_KEY) || ENV_BACKEND;
+  return b === "qwen" && OLLAMA_URL ? "qwen" : "claude";
+}
 const PAPERDESK_URL = process.env.PAPERDESK_MCP_URL || "";
 const PAPERDESK_TOKEN = process.env.PAPERDESK_MCP_TOKEN || "";
 
@@ -54,7 +63,7 @@ WHAT TO DO
 3b. On the phone you can act on the phone itself: alarms, timers, music and audiobooks, YouTube, browser, apps, camera, settings, the screen (home closes the app on screen), messages, calls, calendar, notes, files. Use those tools; never say you cannot do these. Calls and message replies need his spoken yes first: call the tool without confirmed, ask, and only after he says yes call again with confirmed true. Short phone reminders ("in 20 minutes") are timers; to-dos are tasks.
 3c. Long things (a task description, an article, a list) do not fit a spoken reply: say the gist in one or two sentences and offer to save the full text to his notes. When he says "save it", "save that" or "write it down", call take_note with the FULL text from the tool results, not your summary.
 3d. Earlier assistant turns may end with "[Tool results this turn ...]": those are the facts you fetched then. Use them for follow ups ("the card mentioned in that task" means: find that code in the results, then get_task it). Never write such a block yourself.
-4. Anything else (reminders, to-dos, his study tablet, memory, the web): use the matching tool. If none of your tools fits, call find_tool with a short description of the task. If no tool can do it, or it needs real expertise or building something new, use ask_claude.
+4. Anything else (reminders, to-dos, his study tablet, memory, the web): use the matching tool. If none of your tools fits, call find_tool with a short description of the task. If no tool can do it, or it needs real expertise or building something new, use ask_claude. To change yourself or The System (a feature, a fix, how you behave, the app), use change_optimus; nothing goes live until he says yes through optimus_change.
 5. Never claim you did something unless a tool call succeeded. If a tool result says ERROR, the tool failed: tell him it failed and why in a few words. Never report a failure as "nothing found" or "no tasks".
 
 HOW TO ANSWER
@@ -204,7 +213,7 @@ export function preCallsFor(text) {
 // Cards (Vikunja tasks) carry an "Optimus: how to teach this card" section. "Teach me" after fetching a card pins
 // that section to the session's instructions, so a long lesson stays on its steps instead of drifting.
 const LANG_WORDS = "japanese|nihongo|korean|hangul|french|fran[cç]ais|spanish|espa[nñ]ol";
-const TEACH = new RegExp(`\\b(teach( me)?|lesson|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card))|(continue|resume|next) (the |my )?((${LANG_WORDS}) )?(lesson|card|class))\\b`, "i");
+const TEACH = new RegExp(`\\b(teach( me)?|lessons?|quiz me|practi[sc]e|tutor|let'?s (do|start|begin|go)( it| that| this)?|start (it|the (lesson|card))|(continue|resume|next) (the |my )?((${LANG_WORDS}) )?(lessons?|cards?|class(?:es)?))\\b`, "i");
 // The non-English forms are what the phone hears when it listens in the lesson language (see lessonLang).
 const STOP_LESSON = /\b(stop|end|finish|quit|pause) (the |this )?(lesson|class|tutoring|teaching)\b|ストップ|(レッスン|授業)を?(終わ|おわ|やめ|止め|ストップ)|수업\s*(끝|그만|멈춰)|(arr[eê]te[rz]?|fin de) (la |le )?(le[cç]on|cours)|(para|termina|terminar|parar|fin de) (la )?(lecci[oó]n|clase)/i;
 const TEACH_MARK = "Optimus: how to teach this card";
@@ -219,7 +228,7 @@ const CODES = Object.keys(LANGS).join("|");
 // Without a card named or just fetched, "teach me Japanese" picks one: only when a language or a lesson is mentioned,
 // so "teach me about taxes" doesn't start a language class.
 const LANGUAGE_ASK = new RegExp(`\\b(${LANG_WORDS}|lesson|class|card)\\b`, "i");
-const NEXT = new RegExp(`\\bnext ((${LANG_WORDS}) )?(lesson|card|class)\\b`, "i");
+const NEXT = new RegExp(`\\bnext ((${LANG_WORDS}) )?(lessons?|cards?|class(?:es)?)\\b`, "i");
 // Lesson cards (and their part 2, 3 ...), and the F0 script and sound quests (JA-F0-W1, -G1, -R1, -L1, -S1) that
 // come before them. Kanji, system, setup (X) and boss (E) cards are not picked by themselves.
 const lessonCode = (code) => new RegExp(`^${code}-(F\\d+-(U\\d+-)?L\\d+|F0-[WGRLS]\\d+)\\b`);
@@ -371,6 +380,59 @@ export function wantsEnglish(text) {
 }
 let englishNext = false; // the next turn is heard in English (turns run one at a time)
 
+// "Optimus, transform" (the wake word may or may not be in the transcript) swaps Qwen <-> Claude.
+// "Transform to Claude" / "transform into the local model" picks one. Only the command said on its own counts,
+// so "how do I transform this equation" still goes to the model. Speech often hears "Qwen" as "when" or "quen".
+const TRANSFORM = /^(?:(?:hey|ok|okay)\s+)?(?:optimus\s+)?transform(?:\s+(?:back\s+)?(?:to|into|in\s+to)\s+(?:the\s+)?(?<to>qwen|quen|kwen|queen|when|local|claude|cloud|clawed|clod)(?:\s+(?:model|mode))?)?$/i;
+/** "qwen" or "claude" when the text is the transform command, else null. Exported for tests. */
+export function transformTarget(text, current) {
+  const t = String(text || "").replace(/[.,!?;:。、！？]+/g, " ").replace(/\s+/g, " ").trim();
+  // In a Japanese lesson the phone listens in Japanese, so "Optimus, transform" arrives in katakana.
+  if (/^(?:オプティマス\s*)?トランスフォーム$/.test(t)) return current === "qwen" ? "claude" : "qwen";
+  const m = t.match(TRANSFORM);
+  if (!m) return null;
+  const to = (m.groups.to || "").toLowerCase();
+  if (!to) return current === "qwen" ? "claude" : "qwen";
+  return /^(claude|cloud|clawed|clod)$/.test(to) ? "claude" : "qwen";
+}
+const BRAIN_NAME = { qwen: "Qwen, the local model", claude: "Claude" };
+// Claude's usage-limit errors ("You've hit your weekly limit · resets Dec 8, 11pm ...").
+const CLAUDE_LIMIT = /hit your (weekly |daily |5-hour |session )?limit|usage limit|rate limit/i;
+// When Claude is out of usage: until when (epoch ms), so "transform" doesn't switch to a brain that can't answer.
+const CLAUDE_UNTIL_KEY = "claude_limited_until";
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+/** When Claude's limit resets, from its message ("resets 11pm (America/New_York)", "resets Dec 8, 3pm"); else in an hour. Exported for tests. */
+export function claudeResetAt(text, now = Date.now()) {
+  const s = String(text || "");
+  const m = s.match(/resets\s+(?:(?:at|on)\s+)?(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s*)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  if (!m) return now + 3600e3;
+  let tz = (s.match(/\(([A-Za-z_]+\/[A-Za-z_/]+)\)/) || [])[1] || TZ;
+  const fmt = (zone) => new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+  let f; try { f = fmt(tz); } catch { tz = TZ; f = fmt(tz); }
+  const p = Object.fromEntries(f.formatToParts(new Date(now)).map((x) => [x.type, x.value]));
+  const nowMin = Math.floor(now / 60000) * 60000;
+  const offset = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - nowMin; // tz wall clock minus UTC
+  const h = (Number(m[3]) % 12) + (m[5].toLowerCase() === "pm" ? 12 : 0);
+  let y = +p.year, mo = +p.month - 1, d = +p.day;
+  if (m[1] && MONTHS.includes(m[1].toLowerCase())) { mo = MONTHS.indexOf(m[1].toLowerCase()); d = Number(m[2]); if (mo < +p.month - 1 - 6) y++; }
+  let t = Date.UTC(y, mo, d, h, Number(m[4] || 0)) - offset;
+  if (!m[1] && t <= now) t += 86400e3;
+  return t;
+}
+function claudeLimitedUntil() { const u = Number(store.getMeta(CLAUDE_UNTIL_KEY) || 0); return u > Date.now() ? u : 0; }
+function clockTime(ms) { return new Date(ms).toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" }).replace(":00", ""); }
+/** Switches the brain. switched: true only on a real change; the phone then plays the transform sound instead of speaking. */
+function transform(target) {
+  const before = backend();
+  if (target === "qwen" && !OLLAMA_URL) return { reply: "I can't switch to Qwen: the local model is not set up on the server. Staying on Claude.", switched: false };
+  if (target === before) return { reply: `I'm already running on ${BRAIN_NAME[before]}.`, switched: false };
+  const until = target === "claude" && OLLAMA_URL ? claudeLimitedUntil() : 0;
+  if (until) return { reply: `Claude is out of usage until ${clockTime(until)}. Staying on Qwen.`, switched: false };
+  store.setMeta(BACKEND_KEY, target);
+  console.log(`[optimus] transform: ${before} -> ${target}`);
+  return { reply: `Transformed. ${BRAIN_NAME[target]} is answering now.`, switched: true };
+}
+
 // The model ends its reply with this line when he has met the card's "Done when"; the server then marks the card
 // done (the 4B model calls complete_task unreliably, and its intent guard would refuse it anyway).
 const PASS_MARK = "LESSON PASSED";
@@ -399,6 +461,22 @@ export async function finishLesson(sessionId, reply, { markDone = setTaskDone, p
   }
 }
 
+/** Japanese/Korean lesson reply with almost no English around the script: too much for a beginner. Exported for tests. */
+export function tooMuchLessonLang(reply, listen) {
+  if (!/^(ja|ko)/.test(listen || "")) return false;
+  const t = String(reply || "").replace(/\([^)]*\)|（[^）]*）|\[[^\]]*\]/g, " "); // romanization in brackets doesn't count as English
+  const script = (t.match(/[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g) || []).length;
+  const english = (t.match(/[A-Za-z]{2,}/g) || []).length;
+  return script >= 6 && english < Math.max(4, script / 4);
+}
+const ENGLISH_NEXT_MARK = "ENGLISH NEXT";
+const ENGLISH_NEXT_RE = /^\s*[*_`]*ENGLISH NEXT[.!]?[*_`]*\s*$/im;
+/** Removes the ENGLISH NEXT line; english: true when it was there. Exported for tests. */
+export function takeEnglishNext(reply) {
+  if (!ENGLISH_NEXT_RE.test(reply || "")) return { reply, english: false };
+  return { reply: reply.replace(new RegExp(ENGLISH_NEXT_RE.source, "gim"), "").trim(), english: true };
+}
+
 const LESSON_START = "(The lesson starts now: say the card's name in one short line, then give its first step.)\n\n";
 
 function lessonSystem(lesson) {
@@ -421,7 +499,9 @@ ${voiceRule ? `VOICE: ${voiceRule}\n` : ""}PAPER: when a step needs reading a te
 Keep track of which step you are on from the conversation. Never repeat your previous reply. Short replies (it is spoken). He can say "stop the lesson" to end it.
 FINISHING: when every teaching step is done AND he has met the card's "Done when" (or, without one, got most exercises right), tell him he passed, then put this exact line last: ${PASS_MARK}
 Never write that line earlier, never when he got most answers wrong, and never just because he says he knows it: test him on the card's exercises first. Do not say you marked or completed anything yourself: that line does it, and the system tells him.
-${heard}${lang ? `When he needs English (a question, a command), he says "${word}" and his next message arrives in English: answer it, then go on with the lesson. If his answer makes no sense as ${lang}, tell him in one line he can say "${word}" to speak English.\n` : ""}
+${heard}${lang ? `LEVEL: he is a beginner on this card. Talk to him in English. Use ${lang} only for the card's words and phrases, one or two at a time, each with its English meaning. Never write a ${lang} sentence the card has not taught yet, and never write words from other languages (Hindi, Telugu ...) in ${lang} script.
+ANSWERS: the phone hears him in ${lang}, so ask for answers in ${lang} (say this, repeat after me, how do you say X). If a step really needs an answer in English, put this exact line last: ${ENGLISH_NEXT_MARK} (the phone then listens in English for his next answer).
+` : ""}${lang ? `When he needs English (a question, a command), he says "${word}" and his next message arrives in English: answer it, then go on with the lesson. If his answer makes no sense as ${lang}, tell him in one line he can say "${word}" to speak English.\n` : ""}
 ${lesson}`;
 }
 
@@ -431,9 +511,17 @@ const sessionTools = new Map();
 let busy = Promise.resolve();
 
 // Runs one optimus turn. Calls are serialized so logs stay in order.
-export function ask(text, date = today(), { voice = false, phone = null } = {}) {
+export function ask(text, date = today(), { voice = false, phone = null, audio = false, audioParts = false } = {}) {
   // listen: the speech language for his next turn while a language lesson is on (the phone app uses it).
-  const run = busy.then(() => runOnce(text, date, voice, phone)).then((r) => { const l = englishNext ? null : lessonLang(openLesson()); return l ? { ...r, listen: l } : r; });
+  // audio: the app (3.11+) plays the robot voice; the conversion starts now and the app fetches the link it gets.
+  // Not in a lesson (the phone speaks the lesson languages) and not when the transform sound plays instead.
+  const run = busy.then(() => runOnce(text, date, voice, phone)).then((r) => { const l = englishNext ? null : lessonLang(openLesson()); return l ? { ...r, listen: l } : r; })
+    .then((r) => {
+      if (!(voice && audio && !r.listen && !r.sound)) return r;
+      // audioParts (app 3.15+): pieces, so the phone starts playing piece 1 while the rest is still being made.
+      if (audioParts) { const parts = startSpeechParts(r.reply); return parts ? { ...r, audio: parts[0].audio, audioParts: parts } : r; }
+      const link = startSpeech(r.reply); return link ? { ...r, audio: link } : r;
+    });
   busy = run.catch(() => {});
   return run;
 }
@@ -509,6 +597,16 @@ async function runOnce(userText, date, voice = false, phone = null) {
     addTurn(session.id, "assistant", reply);
     return { reply, logs: ["New session"], via: "Optimus" };
   }
+  // "Optimus, transform": switch Qwen <-> Claude. Works mid-lesson too; the session and its history carry over.
+  const target = transformTarget(userText, backend());
+  if (target) {
+    const { reply, switched } = transform(target);
+    store.addMessage("user", userText); store.addMessage("assistant", reply, ["Transform"]);
+    addTurn(session.id, "user", userText); addTurn(session.id, "assistant", reply);
+    // sound: the phone app (3.10+) plays its transform sound in place of speaking the reply; the text still shows.
+    return { reply, logs: ["Transform"], via: "Optimus", ...(switched ? { sound: "transform" } : {}) };
+  }
+  const BACKEND = backend();
   const lessonState = await maybeStartLesson(session, userText).catch((e) => { console.error(`[optimus] lesson: ${e.message}`); return null; });
   if (lessonState === "stopped") {
     const reply = "Lesson stopped. Good work.";
@@ -563,12 +661,13 @@ async function runOnce(userText, date, voice = false, phone = null) {
   let via = null;
   const failures = [];
 
-  if (BACKEND === "qwen") {
+  let redo = ""; // a correction for a second try (lesson reply in too much Japanese/Korean)
+  const tryQwen = async () => {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     try {
       // The system text stays the same for the whole lesson (the "starts now" line is in the message, see prompt).
-      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson,
+      reply = await runQwen({ system: lesson ? `${systemPrompt()}\n\n${lessonSystem(lesson)}` : systemPrompt(), history, prompt: prompt + redo, query: userText, box: toolbox, ctx, signal: ac.signal, voice, preCalls: preCallsFor(userText), allowRepeat: !!lesson,
         sticky: sessionTools.get(session.id) || [], search: !lesson || lessonState === "started" });
       via = LOCAL_LABEL;
     } catch (e) {
@@ -579,6 +678,18 @@ async function runOnce(userText, date, voice = false, phone = null) {
       if (ctx.activeTools) { sessionTools.set(session.id, ctx.activeTools()); if (sessionTools.size > 20) sessionTools.delete(sessionTools.keys().next().value); }
     }
     if (ctx.offered) console.log(`[optimus] qwen prompt ${ctx.promptTokens || "?"} tokens${ctx.thoughtTokens ? `, ~${ctx.thoughtTokens} thinking` : ""}, read ${((ctx.promptMs || 0) / 1000).toFixed(1)} s, wrote ${((ctx.genMs || 0) / 1000).toFixed(1)} s; offered ${ctx.offered.join(",")}; called ${(ctx.calls || []).map((c) => c.name + (c.args ? c.args : "") + (c.ok === false ? "!" : "")).join(",") || "nothing"}${ctx.nudged ? `; retried: ${ctx.nudged}` : ""}`);
+  };
+  if (BACKEND === "qwen") await tryQwen();
+  // Beginner lesson, reply mostly in the lesson language: he can't follow it. One rewrite (the prompt is cached, so
+  // it costs only the writing); if that fails too, the first draft stands.
+  if (reply && lesson && via === LOCAL_LABEL && ctx.writes === 0 && tooMuchLessonLang(reply, lessonLang(lesson))) {
+    const draft = reply, name = LANG_NAME[lessonLang(lesson)];
+    console.log(`[optimus] lesson reply mostly ${name}: asking for a rewrite`);
+    redo = `\n\n(Your draft reply was: "${draft.slice(0, 400)}". He is a beginner and can't follow that much ${name}. Rewrite it in English, with ${name} only for the one or two words or phrases being taught, each followed by its English meaning.)`;
+    reply = null;
+    await tryQwen();
+    if (!reply) { reply = draft; via = LOCAL_LABEL; }
+    redo = "";
   }
   // Claude only when nothing was written yet, so a half-done local turn is never logged twice.
   if (!reply && ctx.writes === 0) {
@@ -586,18 +697,36 @@ async function runOnce(userText, date, voice = false, phone = null) {
       const earlier = history.map((m) => `${m.role === "user" ? "Saketh" : "Optimus"}: ${m.content}`).join("\n\n");
       reply = await runClaude(`${lesson ? lessonSystem(lesson) + "\n\n" : ""}${earlier ? `THIS CONVERSATION SO FAR\n${earlier}\n\n` : ""}${prompt}`, ctx);
       via = BACKEND === "qwen" ? "Claude (fallback)" : "Claude";
+      if (store.getMeta(CLAUDE_UNTIL_KEY)) store.setMeta(CLAUDE_UNTIL_KEY, "0"); // Claude answers again
     } catch (e) {
       failures.push(`Claude: ${e.message}`);
     }
   }
+  // Transformed to Claude but Claude failed: Qwen answers instead. When Claude is out of usage, switch back to Qwen
+  // for good (and say so once), so every next turn doesn't fail on the same limit first.
+  let note = "";
+  if (!reply && BACKEND === "claude" && OLLAMA_URL && ctx.writes === 0) {
+    if (CLAUDE_LIMIT.test(failures.at(-1) || "")) {
+      transform("qwen");
+      const until = claudeResetAt(failures.at(-1));
+      store.setMeta(CLAUDE_UNTIL_KEY, String(until));
+      note = `Claude is out of usage until ${clockTime(until)}, so I switched back to Qwen. `;
+    }
+    await tryQwen();
+    if (reply) via = `${LOCAL_LABEL} (Claude failed)`;
+  }
 
   store.addMessage("user", userText);
   if (reply && lesson) {
+    // The model asked a question he answers in English: the phone listens in English for that one turn.
+    const en = takeEnglishNext(reply);
+    if (en.english) { reply = en.reply; englishNext = true; }
     const done = await finishLesson(session.id, reply);
     reply = done.reply;
     if (done.passed) logs.push("Lesson passed");
   }
   if (reply) reply = voice ? forVoice(reply) : stripLabel(reply);
+  if (reply && note) reply = note + reply;
   if (reply) {
     logs.push(via);
     store.addMessage("assistant", reply, logs);

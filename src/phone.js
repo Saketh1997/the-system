@@ -541,15 +541,30 @@ function quickFleet(text, words) {
   if (/^stop (the )?ring(ing)?$/.test(s)) return { tool: "ring", args: { stop: true, device: "all" }, say: "Stopped.", hub: true };
   if ((m = s.match(/^(?:find|ring|locate|where(?:'s| is)) (?:my |the )?([\w ]+?)$/)) && isDev(m[1])) return { tool: "ring", args: { device: m[1] }, say: `Ringing the ${m[1]}.`, hub: true };
   // "play/put" only with this/that/it ("play this on the tab"): "play music on the tab" starts music there instead.
-  if (((m = s.match(/^(?:move|switch|transfer|send|continue|take) (?:the |this |my |that )?(?:music|song|audio|video|playback|audiobook|it|this|that)?(?: instead)? ?(?:to|on|over to) (?:the |my )?([\w ]+?)(?: instead)?$/))
-    || (m = s.match(/^(?:play|put) (?:this|that|it)(?: song| video| music)?(?: instead)? (?:on|to) (?:the |my )?([\w ]+?)(?: instead)?$/))) && isDev(m[1]))
-    return { tool: "move_media", args: { to: m[1] }, result: true, hub: true };
+  if ((m = s.match(/^(?:move|switch|transfer|send|continue|take) (?:the |this |my |that )?(?:music|song|audio|video|playback|audiobook|it|this|that)?(?: instead)? ?(?:to|on|over to) (?:the |my )?([\w ]+?)(?: instead)?$/))
+    || (m = s.match(/^(?:play|put) (?:this|that|it)(?: song| video| music)?(?: instead)? (?:on|to) (?:the |my )?([\w ]+?)(?: instead)?$/))) {
+    // "play this video on my laptop on my computer": several device words are fine when they all mean one device
+    // (2026-12-09: the extra "on my laptop" made this a Symfonium search for "this video on my laptop").
+    const to = oneDevice(m[1], isDev);
+    if (to) return { tool: "move_media", args: { to }, result: true, hub: true };
+  }
   if ((m = s.match(/^(pause|stop|mute) (?:on )?(everything|all(?: devices| music| my devices)?|every device|everywhere)$/)))
     return m[1] === "mute" ? { tool: "set_volume", args: { level: "mute", device: "all" }, say: "Muted everywhere.", hub: true }
       : { tool: "media_control", args: { action: m[1], device: "all" }, say: "Paused everywhere.", hub: true };
   if ((m = s.match(/^(?:announce|tell everyone|broadcast) (?:that )?(.+)$/))) return { tool: "speak", args: { text: m[1], device: "all" }, say: "Announced.", hub: true };
   if (/^(device|devices|fleet) status$|^status of (all )?(my )?devices$/.test(s)) return { tool: "device_status", args: {}, result: true, hub: true };
   return null;
+}
+
+/** "laptop on my computer" -> "laptop" when every part names a device and they are all the same one; else null. */
+function oneDevice(target, isDev) {
+  const parts = String(target).split(/\s+(?:on|to|and|or)\s+(?:the |my )?|\s*,\s*(?:the |my )?/).map((x) => x.trim()).filter(Boolean);
+  if (!parts.length || !parts.every(isDev)) return null;
+  if (parts.length === 1) return parts[0];
+  try {
+    const ids = new Set(parts.map((x) => fleet.resolve(x).id));
+    return ids.size === 1 ? parts[0] : null;
+  } catch { return null; }
 }
 
 /** { tool, args, say } for a plain command, or null. words: his device names, for "… on the tablet". */
@@ -575,7 +590,17 @@ function quickCore(text) {
   const t = raw.replace(FILLER, " ").replace(MEDIA_APP, " ").replace(/\b(on|in|app|apps)\b/g, (m) => (m === "app" || m === "apps" ? " app " : " ")).replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
   // "play X", "play X on Symfonium", "put on X on YouTube": the thing to play is plain text, no model needed.
   const lead = raw.replace(/^\s*(hey )?(optimus[,.]?\s+)?(please |can you |could you |would you )?/, "").replace(/[?.!]+$/, "").trim();
+  // "play on Symfonium", "resume music in Spotify": resume that app. Before the search below, which read "on symphonium"
+  // as the song to look for (2026-12-06: Symfonium opened and searched for "on symphonium").
+  const playOn = lead.match(/^(?:play|resume|continue|start playing|start)(?:\s+(?:the\s+)?(?:music|songs?|it|audiobook))?\s+(?:on|in|from|using)\s+(symfonium|symphonium|symfonia|symphonia|simfonium|audiobookshelf|audiobooks?|youtube music|yt music|spotify)(?:\s+please)?$/i);
+  if (playOn) {
+    const w = playOn[1].toLowerCase();
+    const appName = /^s[iy]m/.test(w) ? "symfonium" : w.startsWith("audiobook") ? "audiobookshelf" : w === "yt music" ? "youtube music" : w;
+    return { tool: "media_control", args: { action: "play", app: appName }, say: "Playing." };
+  }
   const play = lead.match(/^(?:play|put on|start playing|listen to)\s+(.+?)(?:\s+(?:on|in|from|using)\s+(symfonium|symphonium|symfonia|symphonia|simfonium|audiobookshelf|audiobooks?|youtube music|yt music|youtube|spotify))?(?:\s+please)?$/i);
+  // "play this video ...", "play that song": what "this" is depends on the screen, so the model handles it, never a search.
+  if (play && /^(this|that|it)\b/i.test(play[1].trim())) return null;
   if (play && !/^(music|it|again|something|a song|song|audiobook|video|the music|my music)$/i.test(play[1].trim())) {
     const what = play[1].replace(/^(the )?(song|album|playlist|artist|video|book|audiobook) /i, "").trim();
     const where = (play[2] || "").toLowerCase().replace(/^(symphonium|symfonia|symphonia|simfonium)$/, "symfonium");

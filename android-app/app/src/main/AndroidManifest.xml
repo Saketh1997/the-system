@@ -15,6 +15,8 @@
     <!-- Bluetooth headset mic (call link) for conversations -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <!-- Bluetooth voice recognition for the headset mic (keeps the headset's assistant gesture working) -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Optimus popup: a small card over other apps during a conversation -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -45,6 +47,10 @@
         <package android:name="com.google.android.apps.healthdata" />
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <!-- device_state reports which app takes the headset's assistant gesture -->
+        <intent>
+            <action android:name="android.intent.action.VOICE_COMMAND" />
         </intent>
     </queries>
 
@@ -109,6 +115,21 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- The headset's assistant gesture / voice-command button (Bluetooth voice recognition) starts Optimus -->
+        <activity
+            android:name=".VoiceCommandActivity"
+            android:label="Optimus"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <!-- Optimus as the phone's digital assistant (assist gesture starts a conversation) -->
         <service

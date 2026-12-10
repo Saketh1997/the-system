@@ -9,6 +9,7 @@ import { findTasks, setTaskDone, createTask, getTask } from "./quests.js";
 import { webSearch, webFetch } from "./web.js";
 import { remember, recall, forget } from "./memory.js";
 import { askClaude, startBuild, jobStatus } from "./claude.js";
+import { startChange, changeAction } from "./selfchange.js";
 import { toolbox } from "./toolbox.js";
 
 const TZ = process.env.TZ || "America/New_York";
@@ -304,6 +305,24 @@ const TOOLS = [
     examples: ["is the Claude build done", "check on the Claude job", "what did Claude build"],
     params: { job_id: z.string().optional() },
     run: (a) => jobStatus(a.job_id),
+  },
+  {
+    // Self-change (src/selfchange.js, docs/self-change.md): Claude edits a copy; nothing goes live without his yes.
+    name: "change_optimus", group: "claude",
+    description: "Have Claude change Optimus or The System itself: a new feature, a fix, how Optimus behaves or answers, the phone app, the web app. Claude edits a copy in the background (5-15 min); when it is ready you read him the summary and he decides with optimus_change. Put his whole request, with every detail, in request.",
+    examples: ["change yourself so that", "fix the way you", "add a feature to the app", "make Optimus do", "change how you answer", "update the system app so", "when I say X you should"],
+    params: { request: z.string().describe("His full request: what to change and how it should behave") },
+    run: (a, ctx) => { log(ctx, "Optimus change started"); return startChange(a.request); },
+  },
+  {
+    name: "optimus_change", group: "claude", core: true,
+    description: "The change Claude is making to Optimus (from change_optimus). action status: is it done, what does it change. ship: make it live. discard: throw it away. undo: go back to before the last shipped change. ship and undo need his spoken yes: call WITHOUT confirmed, read him the question it returns, and only after he says yes in his next message call again with confirmed true.",
+    examples: ["is the change ready", "ship it", "yes ship it", "make the change live", "discard the change", "undo the last change", "roll back the change", "what did Claude change"],
+    params: {
+      action: z.enum(["status", "ship", "discard", "undo"]),
+      confirmed: z.boolean().optional().describe("true only in the turn where he said yes to the question"),
+    },
+    run: (a, ctx) => changeAction(a.action, a.confirmed === true, ctx?.userText),
   },
 ];
 

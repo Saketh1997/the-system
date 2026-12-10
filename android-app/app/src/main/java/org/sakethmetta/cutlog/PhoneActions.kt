@@ -137,6 +137,8 @@ class PhoneActions(private val ctx: Context) {
             return ok("Playing on $name.".takeIf { action == "play" } ?: "Sent $action to $name.", leaves = action == "play")
         }
         if (pkg != null && action == "play") return playSomething(pkg, appLabel(pkg) ?: app)
+        // Plain "play" and no player around: his music app (Symfonium), not a play key nobody receives.
+        if (c == null && pkg == null && action == "play") pkgFor("symfonium")?.takeIf { installed(it) }?.let { return playSomething(it, appLabel(it) ?: "Symfonium") }
         if (pkg != null && !OptimusNotifications.enabled(ctx)) return needs("Notification access (to control one app)")
         // No session list: send the media key to whatever plays now.
         val code = when (action) {
@@ -211,6 +213,26 @@ class PhoneActions(private val ctx: Context) {
         val o = JSONObject()
         val bm = ctx.getSystemService(android.os.BatteryManager::class.java)
         o.put("battery", bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)).put("charging", bm.isCharging)
+        // The headset's assistant gesture: which app Android sends VOICE_COMMAND to ("android" = it asks each time),
+        // all apps that take it, whether Optimus is the digital assistant, and when the gesture last reached Optimus.
+        runCatching {
+            val vc = Intent(Intent.ACTION_VOICE_COMMAND)
+            val pm = ctx.packageManager
+            val a = JSONObject()
+                .put("voice_command_default", pm.resolveActivity(vc, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName ?: "none")
+                .put("voice_command_apps", org.json.JSONArray(pm.queryIntentActivities(vc, PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo.packageName }.distinct()))
+                .put("assistant_role", ctx.getSystemService(android.app.role.RoleManager::class.java)?.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT) == true)
+                .put("voice_command_at", ctx.getSharedPreferences("headset", Context.MODE_PRIVATE).getLong("voice_command_at", 0L))
+            o.put("assistant", a)
+        }
+        runCatching {
+            val am = ctx.getSystemService(AudioManager::class.java)
+            val mode = when (am.mode) { AudioManager.MODE_NORMAL -> "normal"; AudioManager.MODE_IN_COMMUNICATION -> "communication"; AudioManager.MODE_IN_CALL -> "call"; AudioManager.MODE_RINGTONE -> "ringtone"; else -> am.mode.toString() }
+            val comm = if (android.os.Build.VERSION.SDK_INT >= 31) am.communicationDevice?.let { "${it.type}:${it.productName}" } else null
+            o.put("audio", JSONObject().put("mode", mode).put("comm_device", comm ?: "none")
+                .put("sco_ours", ctx.getSharedPreferences("headset", Context.MODE_PRIVATE).getBoolean("sco_ours", false))
+                .put("wake_call_source", WakeWord.musicMode).put("music_active", am.isMusicActive))
+        }
         val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
         val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
         o.put("network", when {
